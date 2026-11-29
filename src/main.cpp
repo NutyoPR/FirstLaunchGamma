@@ -126,14 +126,19 @@ namespace Calibration
     inline float       original = 1.0f;    // raw fGamma at open (restored on Skip, unclamped)
     inline int         framesOpen = 0;
 
-    // Encoded grey levels of the three emblems: clearly / barely / not visible.
-    // At 50% (fGamma 1.0) these render as ~20 / 6 / 2 out of 255.
-    inline constexpr float       kLevels[3] = { 0.08f, 0.025f, 0.008f };
+    // Game output levels (pre-gamma, 0..1) of the three emblems: clearly / barely / not visible.
+    // At fGamma 1.0 (vanilla default) they render as exactly 16 / 5 / 2 out of 255:
+    //  - 5/255 (~2%) mirrors the PLUGE near-black step: on a correctly set up sRGB display at
+    //    default gamma it is just visible, so a good display ends up at (or near) vanilla 1.0.
+    //  - 2/255 brackets it from below: if this one shows, blacks are being lifted too far.
+    //  - 16/255 is a reference that should be clearly visible at any sane setting.
+    inline constexpr float       kLevels[3] = { 16.0f / 255.0f, 5.0f / 255.0f, 2.0f / 255.0f };
     inline constexpr const char* kLabels[3] = { "Clearly visible", "Barely visible", "Not visible" };
 
-    // Preview approximates the game's curve (out = in^(1/fGamma)) on the vanilla 0.6..1.4 scale.
-    // ImGui draws after post-process, so the real fGamma doesn't touch these symbols.
-    inline float Preview(float v, float t) { return std::pow(v, 1.0f / (0.6f + t * 0.8f)); }
+    // Same math as the game's ISHDR pass: saturate, then pow(x, 1/fGamma), written to an 8-bit UNORM
+    // target. ImGui writes raw bytes to that same target (verified: 26/13/6 measured on screen for
+    // 0.10/0.05/0.025 at fGamma 1.0), so the preview is the game's actual output, not an estimate.
+    inline float Preview(float v, float t) { return std::pow(std::clamp(v, 0.0f, 1.0f), 1.0f / Gamma::FromBrightness(t)); }
 
     inline IG::ImU32 Grey(float v)
     {
@@ -149,7 +154,7 @@ namespace Calibration
     inline void DrawEmblem(IG::ImDrawList* dl, IG::ImVec2 c, float r, IG::ImU32 col)
     {
         using namespace IG::ImDrawListManager;
-        AddCircle(dl, c, r, col, 64, r * 0.08f);
+        AddCircle(dl, c, r, col, 64, r * 0.12f);
         const float d = r * 0.55f;
         AddQuadFilled(dl, V(c.x, c.y - d), V(c.x + d * 0.6f, c.y), V(c.x, c.y + d), V(c.x - d * 0.6f, c.y), col);
         const float t0 = r * 0.72f, t1 = r * 0.9f, th = r * 0.06f;
@@ -230,11 +235,11 @@ namespace Calibration
         // Title + instructions
         IG::Dummy(V(0, H * 0.10f));
         IG::SetWindowFontScale(2.2f * ui);
-        CenteredText("Adjust Brightness", IM_COL32(255, 255, 255, 255));
+        CenteredText("Adjust Brightness", IM_COL32(170, 170, 170, 255));
         IG::SetWindowFontScale(1.2f * ui);
         IG::Dummy(V(0, 12 * ui));
-        CenteredText("Move the slider until the middle symbol is barely visible.");
-        CenteredText("The right symbol should be invisible.", IM_COL32(150, 150, 150, 255));
+        CenteredText("Move the slider until the middle symbol is barely visible.", IM_COL32(140, 140, 140, 255));
+        CenteredText("The right symbol should be invisible.", IM_COL32(100, 100, 100, 255));
 
         // Emblems
         IG::Dummy(V(0, H * 0.05f));
@@ -248,7 +253,7 @@ namespace Calibration
             const float cy = origin.y + tileH * 0.42f;
             DrawEmblem(dl, V(cx, cy), r, Grey(Preview(kLevels[i], brightness)));
             const auto ts = IG::CalcTextSize(kLabels[i]);
-            IG::ImDrawListManager::AddText(dl, V(cx - ts.x * 0.5f, cy + r + 18 * ui), IM_COL32(110, 110, 110, 255), kLabels[i]);
+            IG::ImDrawListManager::AddText(dl, V(cx - ts.x * 0.5f, cy + r + 18 * ui), IM_COL32(80, 80, 80, 255), kLabels[i]);
         }
 
         // Slider: visible track + big white grab, shows brightness %
@@ -259,8 +264,8 @@ namespace Calibration
         IG::PushStyleColor(IG::ImGuiCol_FrameBg, IM_COL32(28, 28, 28, 255));
         IG::PushStyleColor(IG::ImGuiCol_FrameBgHovered, IM_COL32(38, 38, 38, 255));
         IG::PushStyleColor(IG::ImGuiCol_FrameBgActive, IM_COL32(46, 46, 46, 255));
-        IG::PushStyleColor(IG::ImGuiCol_SliderGrab, IM_COL32(200, 200, 200, 255));
-        IG::PushStyleColor(IG::ImGuiCol_SliderGrabActive, IM_COL32(255, 255, 255, 255));
+        IG::PushStyleColor(IG::ImGuiCol_SliderGrab, IM_COL32(150, 150, 150, 255));
+        IG::PushStyleColor(IG::ImGuiCol_SliderGrabActive, IM_COL32(190, 190, 190, 255));
         IG::PushStyleVar(IG::ImGuiStyleVar_GrabMinSize, 22.0f * ui);
         IG::PushStyleVar(IG::ImGuiStyleVar_FramePadding, V(8 * ui, 8 * ui));
         IG::PushStyleVar(IG::ImGuiStyleVar_FrameRounding, 4.0f * ui);
