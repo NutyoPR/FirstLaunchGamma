@@ -1,0 +1,395 @@
+#include "Screen.h"
+#include "Assets.h"
+#include "Config.h"
+#include "Gamma.h"
+#include "Input.h"
+
+namespace IG = ImGuiMCP;
+namespace DL = ImGuiMCP::ImDrawListManager;
+
+namespace Screen
+{
+    namespace
+    {
+        MENU_WINDOW       window = nullptr;
+        std::atomic<bool> active{ false };   // opened by us, not resolved yet
+        std::atomic<bool> closing{ false };  // fading out
+        bool              firstLaunch = false;
+        float             gamma = 1.0f;      // slider value (actual fGamma)
+        float             original = 1.0f;   // fGamma when opened (restored on Back / external close)
+        float             time = 0.0f, fadeOut = 0.0f, holdTime = 0.0f;
+        int               frames = 0;
+
+        // ---- layout: design units -> screen pixels, scaled to fit and centred ----
+        struct Layout
+        {
+            float u, cx, oy, W, H, X, Y;
+            IG::ImVec2 P(float x, float y) const { return { cx + x * u, oy + y * u }; }  // x from centre, y from top
+        };
+
+        Layout MakeLayout()
+        {
+            const auto& c = Config::Get();
+            auto        vp = IG::GetMainViewport();
+            Layout      l{};
+            l.W = vp->Size.x;
+            l.H = vp->Size.y;
+            l.X = vp->Pos.x;
+            l.Y = vp->Pos.y;
+            l.u = std::min(l.H / c.designH, l.W / c.designW);
+            l.cx = l.X + l.W * 0.5f;
+            l.oy = l.Y + (l.H - c.designH * l.u) * 0.5f;
+            return l;
+        }
+
+        IG::ImVec2 V(float x, float y) { return { x, y }; }
+        float      Smooth(float t) { t = std::clamp(t, 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); }
+
+        IG::ImU32 Rgba(float r, float g, float b, float a)
+        {
+            auto q = [](float v) { return static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+            return IM_COL32(q(r), q(g), q(b), q(a));
+        }
+
+        // a test-pattern level (0..255 at fGamma 1.0) through the game's gamma
+        IG::ImU32 Level(float level, float alpha)
+        {
+            const float v = Gamma::Apply(level / 255.0f, gamma);
+            return Rgba(v, v, v, alpha);
+        }
+
+        // a UI colour (static unless bGammaAffectsUI)
+        IG::ImU32 Ui(const Config::Color& c, float alpha)
+        {
+            float r = c.r / 255.0f, g = c.g / 255.0f, b = c.b / 255.0f;
+            if (Config::Get().gammaAffectsUI) {
+                r = Gamma::Apply(r, gamma);
+                g = Gamma::Apply(g, gamma);
+                b = Gamma::Apply(b, gamma);
+            }
+            return Rgba(r, g, b, alpha * c.a / 255.0f);
+        }
+
+        void SetGamma(float g)
+        {
+            const auto& c = Config::Get();
+            g = std::clamp(g, c.minGamma, c.maxGamma);
+            if (std::abs(g - c.defaultGamma) < c.snap) {
+                g = c.defaultGamma;
+            }
+            gamma = g;
+            Gamma::Set(gamma);
+        }
+
+        void TextAt(IG::ImVec2 center, const std::string& text, IG::ImU32 col)
+        {
+            const auto ts = IG::CalcTextSize(text.c_str());
+            IG::SetCursorScreenPos(V(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f));
+            IG::PushStyleColor(IG::ImGuiCol_Text, col | IM_COL32_A_MASK);  // style Alpha fades text
+            IG::TextUnformatted(text.c_str());
+            IG::PopStyleColor();
+        }
+
+        void Close(bool confirm)
+        {
+            if (confirm) {
+                SetGamma(gamma);
+                Gamma::Save();
+                Config::MarkCompleted();
+                logger::info("Confirmed: fGamma={:.3f}", gamma);
+            } else {
+                Gamma::Set(original);  // exact old value, unclamped, nothing written
+                if (firstLaunch && Config::Get().backMarksCompleted) {
+                    Config::MarkCompleted();
+                }
+                logger::info("Back: fGamma restored to {:.3f}", original);
+            }
+            Input::Reset();
+            closing = true;
+            fadeOut = 0.0f;
+        }
+
+        // ---------------------------------------------------------------- elements
+        void DrawLogo(IG::ImDrawList* dl, const Layout& l, float alpha)
+        {
+            const auto& c = Config::Get();
+            if (!c.logoEnabled) return;
+            const float w = c.logoWidth * l.u;
+            const auto& tex = Assets::Pick(c.logoTextures, w);
+            if (!tex) return;
+            const float h = w * tex.h / tex.w;
+            const auto  p = l.P(0, c.logoCenterY);
+            const float x0 = p.x - w * 0.5f, y0 = p.y - h * 0.5f;
+            float       prev = 0.0f;
+            for (auto& s : c.sections) {
+                if (s.end > prev) {
+                    DL::AddImage(dl, tex.id, V(x0 + w * prev, y0), V(x0 + w * s.end, y0 + h), V(prev, 0), V(s.end, 1), Level(s.level, alpha));
+                }
+                prev = s.end;
+            }
+        }
+
+        void DrawSlider(IG::ImDrawList* dl, const Layout& l, float alpha)
+        {
+            const auto& c = Config::Get();
+            if (!c.sliderEnabled) return;
+            const float u = l.u, sw = c.sliderWidth * u, cap = c.capSize * u;
+            const auto  mid = l.P(0, c.sliderY);
+            const float ty = mid.y, x0 = mid.x - sw * 0.5f + cap, x1 = mid.x + sw * 0.5f - cap;
+            const auto  bg = Ui(c.background, alpha);
+
+            DL::AddLine(dl, V(x0, ty), V(x1, ty), Ui(c.trackColor, alpha), c.trackThickness * u);
+            for (float ex : { x0 - cap * 0.5f, x1 + cap * 0.5f }) {  // diamond end caps
+                const float r = cap * 0.5f, ri = r * 0.55f;
+                DL::AddQuadFilled(dl, V(ex, ty - r), V(ex + r, ty), V(ex, ty + r), V(ex - r, ty), Ui(c.capColor, alpha));
+                DL::AddQuadFilled(dl, V(ex, ty - ri), V(ex + ri, ty), V(ex, ty + ri), V(ex - ri, ty), bg);
+            }
+
+            const float range = c.maxGamma - c.minGamma;
+            const float tDef = (c.defaultGamma - c.minGamma) / range, t = (gamma - c.minGamma) / range;
+            if (std::abs(gamma - c.defaultGamma) > 0.0005f) {  // default tick, above the line, hidden under the thumb
+                const float dx = x0 + tDef * (x1 - x0);
+                DL::AddLine(dl, V(dx, ty - c.tickHeight * u), V(dx, ty - c.trackThickness * u), Ui(c.tickColor, alpha), 2.0f * u);
+            }
+
+            // mouse: drag anywhere on the slider (snaps to default near the tick)
+            IG::SetCursorScreenPos(V(x0 - cap, ty - c.thumbH * u * 0.6f));
+            IG::InvisibleButton("##flg_slider", V(x1 - x0 + cap * 2, c.thumbH * u * 1.2f));
+            if (IG::IsItemActive() && !closing) {
+                SetGamma(c.minGamma + std::clamp((IG::GetMousePos().x - x0) / (x1 - x0), 0.0f, 1.0f) * range);
+                Input::usingGamepad = false;
+            }
+
+            // thumb: triangle with a pentagon inset (Skyrim style), apex up
+            const float mx = x0 + t * (x1 - x0), tw = c.thumbW * u, th = c.thumbH * u;
+            const float bx = mx - tw * 0.5f, by = ty - th * 0.57f;
+            auto        Q = [&](float nx, float ny) { return V(bx + nx * tw, by + ny * th); };
+            DL::AddTriangleFilled(dl, Q(0.5f, 0.03f), Q(0.96f, 0.97f), Q(0.04f, 0.97f), Ui(c.thumbColor, alpha));
+            const IG::ImVec2 pent[5] = { Q(0.5f, 0.30f), Q(0.69f, 0.57f), Q(0.62f, 0.83f), Q(0.38f, 0.83f), Q(0.31f, 0.57f) };
+            DL::AddConvexPolyFilled(dl, pent, 5, Ui(c.thumbInner, alpha));
+
+            if (c.showValue) {
+                std::string value;
+                try { value = std::vformat(c.valueFormat, std::make_format_args(gamma)); } catch (...) { value = std::format("{:.2f}", gamma); }
+                Assets::PushFontPx(c.valueSize * u);
+                TextAt(V(mx, ty + c.valueOffset * u), value, Ui(c.valueColor, alpha));
+                Assets::PopFontPx();
+            }
+        }
+
+        void DrawInstruction(const Layout& l, float alpha)
+        {
+            const auto& c = Config::Get();
+            if (!c.instructionEnabled || c.instruction.empty()) return;
+            Assets::PushFontPx(c.instructionSize * l.u);
+            TextAt(l.P(0, c.instructionY), c.instruction, Ui(c.instructionColor, alpha));
+            Assets::PopFontPx();
+        }
+
+        // One footer entry: icons + label. Returns true if clicked (when clickable).
+        struct Hint
+        {
+            std::vector<std::string> icons;
+            std::vector<std::string> fallback;  // text key caps if an icon is missing
+            std::string              label;
+            const char*              id = nullptr;  // null = not clickable
+        };
+
+        void DrawHints(IG::ImDrawList* dl, const Layout& l, float alpha, bool& clickedConfirm, bool& clickedBack)
+        {
+            const auto& c = Config::Get();
+            if (!c.hintsEnabled) return;
+            const float u = l.u, ih = c.iconSize * u, gapIcon = c.hintIconGap * u, gap = c.hintGap * u;
+            const bool  pad = Input::usingGamepad.load();
+            const bool  ps = _stricmp(c.gamepadIcons.c_str(), "PlayStation") == 0;
+            auto        icon = [&](const std::string& f) { return c.iconPath + f; };
+
+            std::vector<Hint> hints;
+            if (pad) hints.push_back({ { icon(ps ? c.psAdjust : c.xbAdjust) }, { "LS" }, c.labelAdjust });
+            else     hints.push_back({ { icon(c.kbLeft), icon(c.kbRight) }, { "<", ">" }, c.labelAdjust });
+            hints.push_back({ { icon(pad ? (ps ? c.psConfirm : c.xbConfirm) : c.kbConfirm) }, { pad ? "A" : "Enter" }, c.labelConfirm, "##flg_confirm" });
+            if (c.allowBack) {
+                hints.push_back({ { icon(pad ? (ps ? c.psBack : c.xbBack) : c.kbBack) }, { pad ? "B" : "Esc" }, c.labelBack, "##flg_back" });
+            }
+
+            Assets::PushFontPx(c.hintSize * u);
+            // measure
+            auto iconW = [&](const Hint& h, size_t i) {
+                const auto& t = Assets::Get(h.icons[i]);
+                return t ? ih * t.w / t.h : std::max(ih, IG::CalcTextSize(h.fallback[i].c_str()).x + ih * 0.5f);
+            };
+            float total = 0.0f;
+            for (auto& h : hints) {
+                for (size_t i = 0; i < h.icons.size(); ++i) total += iconW(h, i) + gapIcon * 0.5f;
+                total += gapIcon * 0.5f + IG::CalcTextSize(h.label.c_str()).x + gap;
+            }
+            total -= gap;
+
+            const auto row = l.P(0, c.hintsY);
+            float      x = row.x - total * 0.5f;
+            for (auto& h : hints) {
+                const float start = x;
+                for (size_t i = 0; i < h.icons.size(); ++i) {
+                    const float w = iconW(h, i);
+                    if (const auto& t = Assets::Get(h.icons[i])) {
+                        DL::AddImage(dl, t.id, V(x, row.y - ih * 0.5f), V(x + w, row.y + ih * 0.5f), V(0, 0), V(1, 1), Ui(c.iconTint, alpha));
+                    } else {
+                        DL::AddRect(dl, V(x, row.y - ih * 0.45f), V(x + w, row.y + ih * 0.45f), Ui(c.hintColor, alpha), ih * 0.12f, 0, 2.0f * u);
+                        TextAt(V(x + w * 0.5f, row.y), h.fallback[i], Ui(c.hintColor, alpha));
+                    }
+                    x += w + gapIcon * 0.5f;
+                }
+                x += gapIcon * 0.5f;
+                const float lw = IG::CalcTextSize(h.label.c_str()).x;
+                bool        hovered = false;
+                if (h.id) {
+                    IG::SetCursorScreenPos(V(start - 6 * u, row.y - ih * 0.6f));
+                    const bool pressed = IG::InvisibleButton(h.id, V(x + lw - start + 12 * u, ih * 1.2f));
+                    hovered = IG::IsItemHovered() && !closing;
+                    if (pressed && !closing) {
+                        (std::string_view(h.id) == "##flg_confirm" ? clickedConfirm : clickedBack) = true;
+                    }
+                }
+                TextAt(V(x + lw * 0.5f, row.y), h.label, Ui(hovered ? c.hoverColor : c.hintColor, alpha));
+                x += lw + gap;
+            }
+            Assets::PopFontPx();
+        }
+    }
+
+    // ---------------------------------------------------------------- public
+    void Register()
+    {
+        window = SKSEMenuFramework::AddWindow(Render, true);
+        if (!window) {
+            logger::error("SKSE Menu Framework AddWindow failed: calibration screen disabled");
+            return;
+        }
+        SKSEMenuFramework::SetSection("First Launch Gamma");
+        SKSEMenuFramework::AddSectionItem("Brightness", RenderSection);
+        SKSEMenuFramework::AddEvent(OnFrameworkEvent, 0.0f);
+        SKSEMenuFramework::AddInputEvent(Input::OnInput);
+    }
+
+    void Open(bool isFirstLaunch)
+    {
+        if (!window || !Gamma::Init()) {
+            return;
+        }
+        const auto& c = Config::Get();
+        firstLaunch = isFirstLaunch;
+        original = Gamma::Get();
+        gamma = std::clamp(original, c.minGamma, c.maxGamma);
+        time = fadeOut = holdTime = 0.0f;
+        frames = 0;
+        Input::Reset();
+        closing = false;
+        active = true;
+        window->IsOpen = true;
+        logger::info("Calibration opened ({}), fGamma={:.3f}", firstLaunch ? "first launch" : "menu", original);
+    }
+
+    bool AcceptsInput() { return active && !closing; }
+
+    void CheckExternalClose()
+    {
+        if (active && window && !window->IsOpen) {  // SMF closed it (hotkey / its own menu)
+            active = false;
+            Input::Reset();
+            if (!closing) {
+                Gamma::Set(original);
+                logger::info("Closed externally, fGamma restored to {:.3f}", original);
+            }
+        }
+    }
+
+    void __stdcall Render()
+    {
+        const auto& c = Config::Get();
+        auto&       io = *IG::GetIO();
+        const float dt = std::clamp(io.DeltaTime, 0.0f, 0.1f);
+        time += dt;
+        ++frames;
+
+        // ---- input -> gamma ----
+        const float range = c.maxGamma - c.minGamma;
+        bool        confirmKey = false, backKey = false;
+        if (!closing && frames > 5) {
+            if (int n = Input::pendingSteps.exchange(0); n != 0) SetGamma(gamma + n * c.step);
+            if (int dir = Input::holdDir.load(); dir != 0) {
+                holdTime += dt;
+                if (holdTime > c.holdDelay) SetGamma(gamma + dir * range * c.holdSpeed * dt);
+            } else {
+                holdTime = 0.0f;
+            }
+            if (float sx = Input::stickX.load(); std::abs(sx) > 0.25f) SetGamma(gamma + sx * range * c.stickSpeed * dt);
+            if (std::abs(io.MouseDelta.x) + std::abs(io.MouseDelta.y) > 2.0f) Input::usingGamepad = false;
+            confirmKey = Input::confirmPressed.exchange(false);
+            backKey = Input::backPressed.exchange(false) && c.allowBack;
+        } else {
+            Input::confirmPressed = false;
+            Input::backPressed = false;
+        }
+
+        // ---- fade ----
+        float alpha = c.fadeIn > 0.0f ? Smooth(time / c.fadeIn) : 1.0f;
+        if (closing) {
+            fadeOut += dt;
+            alpha = std::min(alpha, c.fadeOut > 0.0f ? 1.0f - Smooth(fadeOut / c.fadeOut) : 0.0f);
+            if (fadeOut >= c.fadeOut) {
+                active = false;
+                window->IsOpen = false;
+                return;
+            }
+        }
+
+        const auto l = MakeLayout();
+        IG::SetNextWindowPos(V(l.X, l.Y), IG::ImGuiCond_Always);
+        IG::SetNextWindowSize(V(l.W, l.H), IG::ImGuiCond_Always);
+        IG::PushStyleVar(IG::ImGuiStyleVar_Alpha, alpha);
+        IG::PushStyleColor(IG::ImGuiCol_WindowBg, Ui(c.background, 1.0f));
+        IG::PushStyleVar(IG::ImGuiStyleVar_WindowRounding, 0.0f);
+        IG::PushStyleVar(IG::ImGuiStyleVar_WindowBorderSize, 0.0f);
+        IG::Begin("##FirstLaunchGamma", nullptr,
+            IG::ImGuiWindowFlags_NoDecoration | IG::ImGuiWindowFlags_NoMove | IG::ImGuiWindowFlags_NoSavedSettings |
+                IG::ImGuiWindowFlags_NoNav | IG::ImGuiWindowFlags_NoScrollWithMouse);
+        auto dl = IG::GetWindowDrawList();
+
+        bool clickedConfirm = false, clickedBack = false;
+        DrawLogo(dl, l, alpha);
+        DrawSlider(dl, l, alpha);
+        DrawInstruction(l, alpha);
+        DrawHints(dl, l, alpha, clickedConfirm, clickedBack);
+
+        IG::End();
+        IG::PopStyleVar(3);
+        IG::PopStyleColor();
+
+        if (!closing) {
+            if (clickedConfirm || confirmKey) Close(true);
+            else if (clickedBack || backKey) Close(false);
+        }
+    }
+
+    void __stdcall RenderSection()
+    {
+        IG::Text("Brightness (fGamma): %.2f", Gamma::Get());
+        if (IG::Button("Open calibration screen")) {
+            if (auto mainWin = SKSEMenuFramework::GetMainWindow()) {
+                mainWin->IsOpen = false;
+            }
+            Open(false);
+        }
+    }
+
+    void __stdcall OnFrameworkEvent(SKSEMenuFramework::Model::EventType type)
+    {
+        using ET = SKSEMenuFramework::Model::EventType;
+        if (type == ET::kOpenMenu && active && !closing && window) {
+            window->IsOpen = false;  // SMF menu opened over us: cancel cleanly
+        }
+        if (type == ET::kBeforeRender || type == ET::kCloseMenu || type == ET::kOpenMenu) {
+            CheckExternalClose();
+        }
+    }
+}

@@ -14,7 +14,12 @@ add_commonlibsse_plugin(${PROJECT_NAME}
     VERSION ${PROJECT_VERSION}
     USE_ADDRESS_LIBRARY
     SOURCES
-        src/main.cpp)
+        src/main.cpp
+        src/Config.cpp
+        src/Gamma.cpp
+        src/Input.cpp
+        src/Assets.cpp
+        src/Screen.cpp)
 
 target_include_directories(${PROJECT_NAME} PRIVATE src)
 target_compile_definitions(${PROJECT_NAME} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
