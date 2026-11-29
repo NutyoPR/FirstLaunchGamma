@@ -14,6 +14,6 @@ or set `bCompleted=0` in `SKSE/Plugins/FirstLaunchGamma.ini`.
 GitHub Actions builds on every push to main; tag `v*` to publish a release zip.
 
 ## Notes
-- In Skyrim a lower `fGamma` is brighter; the slider shows brightness % (right = brighter).
+- In Skyrim a higher `fGamma` is brighter; the slider shows brightness % (right = brighter).
 - ENB presets usually ignore vanilla `fGamma`, so the calibration won't affect ENB output.
 - If SkyrimPrefs.ini is read-only (some modlists), the value applies for the session but won't stick.

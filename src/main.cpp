@@ -2,7 +2,7 @@
 // Opens over the main menu on first launch, drives the game's own fGamma:Display setting,
 // and saves it to SkyrimPrefs.ini. Re-openable from the SKSE Menu Framework menu.
 //
-// Note: in Skyrim a LOWER fGamma is BRIGHTER (0.6 = brightest, 1.4 = darkest).
+// Note: in Skyrim a HIGHER fGamma is BRIGHTER (0.6 = darkest, 1.4 = brightest), verified in game.
 // The UI works in "brightness" (0..1, right = brighter) and maps that onto fGamma.
 
 #include "SKSEMenuFramework.h"
@@ -24,8 +24,7 @@ namespace Config
     inline constexpr const wchar_t* kSection = L"General";
 
     inline bool  completed = false;
-    inline bool  invertDirection = false;  // only if a setup has fGamma reversed
-    inline float minGamma = 0.6f;          // vanilla range: 0.6 (brightest) .. 1.4 (darkest)
+    inline float minGamma = 0.6f;          // vanilla range: 0.6 (darkest) .. 1.4 (brightest)
     inline float maxGamma = 1.4f;
     inline float defaultGamma = 1.0f;
 
@@ -54,7 +53,6 @@ namespace Config
     {
         const auto& p = Path();
         completed = GetPrivateProfileIntW(kSection, L"bCompleted", 0, p.c_str()) != 0;
-        invertDirection = GetPrivateProfileIntW(kSection, L"bInvertDirection", 0, p.c_str()) != 0;
         minGamma = std::max(0.05f, ReadFloat(L"fMinGamma", 0.6f));
         maxGamma = std::max(0.05f, ReadFloat(L"fMaxGamma", 1.4f));
         defaultGamma = ReadFloat(L"fDefaultGamma", 1.0f);
@@ -63,8 +61,8 @@ namespace Config
             maxGamma = 1.4f;
         }
         defaultGamma = std::clamp(defaultGamma, minGamma, maxGamma);
-        logger::info("Config: completed={} invert={} range=[{:.2f},{:.2f}] default={:.2f}",
-            completed, invertDirection, minGamma, maxGamma, defaultGamma);
+        logger::info("Config: completed={} range=[{:.2f},{:.2f}] default={:.2f}",
+            completed, minGamma, maxGamma, defaultGamma);
     }
 
     inline void MarkCompleted()
@@ -101,14 +99,11 @@ namespace Gamma
     // brightness 0..1 (right = brighter) <-> fGamma
     inline float FromBrightness(float t)
     {
-        const float r = Config::maxGamma - Config::minGamma;
-        return Config::invertDirection ? Config::minGamma + t * r : Config::maxGamma - t * r;
+        return Config::minGamma + t * (Config::maxGamma - Config::minGamma);
     }
     inline float ToBrightness(float g)
     {
-        const float r = Config::maxGamma - Config::minGamma;
-        const float t = Config::invertDirection ? (g - Config::minGamma) / r : (Config::maxGamma - g) / r;
-        return std::clamp(t, 0.0f, 1.0f);
+        return std::clamp((g - Config::minGamma) / (Config::maxGamma - Config::minGamma), 0.0f, 1.0f);
     }
 
     inline void Save()
@@ -132,12 +127,13 @@ namespace Calibration
     inline int         framesOpen = 0;
 
     // Encoded grey levels of the three emblems: clearly / barely / not visible.
-    inline constexpr float       kLevels[3] = { 0.10f, 0.05f, 0.025f };
+    // At 50% (fGamma 1.0) these render as ~20 / 6 / 2 out of 255.
+    inline constexpr float       kLevels[3] = { 0.08f, 0.025f, 0.008f };
     inline constexpr const char* kLabels[3] = { "Clearly visible", "Barely visible", "Not visible" };
 
-    // Preview approximates the game's curve (out = in^fGamma) on the vanilla 0.6..1.4 scale.
+    // Preview approximates the game's curve (out = in^(1/fGamma)) on the vanilla 0.6..1.4 scale.
     // ImGui draws after post-process, so the real fGamma doesn't touch these symbols.
-    inline float Preview(float v, float t) { return std::pow(v, 1.4f - t * 0.8f); }
+    inline float Preview(float v, float t) { return std::pow(v, 1.0f / (0.6f + t * 0.8f)); }
 
     inline IG::ImU32 Grey(float v)
     {
@@ -274,6 +270,7 @@ namespace Calibration
             Apply();
         }
         const bool sliderFocused = IG::IsItemFocused();
+        const bool sliderActive = IG::IsItemActive();
         IG::PopStyleVar(3);
         IG::PopStyleColor(5);
         IG::PopItemWidth();
@@ -299,7 +296,9 @@ namespace Calibration
         // Shortcuts — ignored for the first few frames so the key that opened the screen doesn't close it
         if (++framesOpen > 5 && action == Action::None) {
             const bool buttonFocused = IG::IsAnyItemFocused() && !sliderFocused;
-            if (!sliderFocused) {
+            // Left/Right nudge only when nothing is focused/active (buttons use them for navigation,
+            // an active slider handles them itself)
+            if (!buttonFocused && !sliderFocused && !sliderActive) {
                 const float step = 1.0f / 50.0f;
                 if (IG::IsKeyPressed(IG::ImGuiKey_LeftArrow, true) || IG::IsKeyPressed(IG::ImGuiKey_GamepadDpadLeft, true)) {
                     brightness = std::clamp(brightness - step, 0.0f, 1.0f);
@@ -310,8 +309,10 @@ namespace Calibration
                     Apply();
                 }
             }
-            // Enter / A confirm unless a button has focus (then that button handles it)
-            if (!buttonFocused && (IG::IsKeyPressed(IG::ImGuiKey_Enter, false) || IG::IsKeyPressed(IG::ImGuiKey_GamepadFaceDown, false))) {
+            // Enter / A confirm only when nothing is focused (a focused button or slider handles it)
+            if (!buttonFocused && !sliderFocused && !sliderActive &&
+                (IG::IsKeyPressed(IG::ImGuiKey_Enter, false) || IG::IsKeyPressed(IG::ImGuiKey_KeypadEnter, false) ||
+                    IG::IsKeyPressed(IG::ImGuiKey_GamepadFaceDown, false))) {
                 action = Action::Confirm;
             }
             if (IG::IsKeyPressed(IG::ImGuiKey_Escape, false) || IG::IsKeyPressed(IG::ImGuiKey_GamepadFaceRight, false)) {
@@ -332,6 +333,14 @@ namespace Calibration
             Confirm();
         } else if (action == Action::Skip) {
             Skip();
+        }
+    }
+
+    // Runs every SMF frame: catches the window being closed by SMF itself (hotkey / Esc).
+    void __stdcall OnFrameworkEvent(SKSEMenuFramework::Model::EventType type)
+    {
+        if (type == SKSEMenuFramework::Model::kBeforeRender || type == SKSEMenuFramework::Model::kCloseMenu) {
+            CheckExternalClose();
         }
     }
 
@@ -396,7 +405,7 @@ static void OnMessage(SKSE::MessagingInterface::Message* msg)
 {
     switch (msg->type) {
     case SKSE::MessagingInterface::kPostLoad:
-        if (!GetMenuFrameworkModule() || !SKSEMenuFramework::IsInstalled()) {
+        if (!GetMenuFrameworkModule()) {
             logger::error("SKSE Menu Framework not loaded — calibration screen disabled");
             return;
         }
@@ -407,6 +416,7 @@ static void OnMessage(SKSE::MessagingInterface::Message* msg)
         }
         SKSEMenuFramework::SetSection("First Launch Gamma");
         SKSEMenuFramework::AddSectionItem("Brightness", Calibration::RenderSection);
+        SKSEMenuFramework::AddEvent(Calibration::OnFrameworkEvent, 0.0f);
         break;
     case SKSE::MessagingInterface::kInputLoaded:
         Gamma::Init();
