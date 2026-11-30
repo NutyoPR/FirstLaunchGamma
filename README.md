@@ -28,7 +28,7 @@ overrides the defaults and survives updates. Examples:
 ```ini
 ; Enderal: own logo, cut into 3 sections
 [Logo]
-sTextures=Data\Interface\MyPack\Enderal_1600.png
+sTexture=Data\Interface\MyPack\Enderal.png
 fSection1End=0.30
 fSection2End=0.68
 
@@ -43,8 +43,9 @@ sBack=Wstecz
 sGamepadIcons=PlayStation
 ```
 
-- **Logo:** any white RGBA PNG with the shape in the alpha channel. List several widths and the plugin
-  picks the smallest one at least as wide as it's drawn. Put section cuts in the transparent gaps.
+- **Images:** one file per image (logo, slider track, slider thumb). The plugin shrinks it to the exact
+  on-screen size itself, so one large image stays sharp at every resolution. Logo: white RGBA PNG with
+  the shape in the alpha channel; put section cuts in the transparent gaps.
 - **Layout:** positions/sizes are design units on a 2560×1440 canvas, scaled to fit and centred on any
   resolution or aspect ratio.
 - **Fonts:** `SKSE/Plugins/fonts/<sFontPrefix><size>.ttf` + `.json`; shipped at fixed sizes and only scaled down.

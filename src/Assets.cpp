@@ -1,11 +1,32 @@
 #include "Assets.h"
 #include "Config.h"
 
+#include <d3d11.h>
+
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_TGA
+#define STBI_ONLY_BMP
+#include <stb_image.h>
+
 namespace Assets
 {
     namespace
     {
-        std::unordered_map<std::string, Texture> cache;
+        // decoded source image, 5 floats per pixel: r*wt, g*wt, b*wt, a, wt  (wt = a + eps)
+        // Weighting colour by alpha avoids dark fringes; the eps keeps a colour for fully clear pixels.
+        struct Source
+        {
+            int                w = 0, h = 0;
+            std::vector<float> px;
+            bool               tried = false;
+        };
+
+        constexpr float kEps = 1.0f / 1024.0f;
+
+        std::unordered_map<std::string, Source>  sources;
+        std::unordered_map<std::string, Texture> textures;  // key: path#height
         const Texture                            empty{};
         bool                                     fontPushed = false;
 
@@ -16,51 +37,144 @@ namespace Assets
             return std::filesystem::path(exe).parent_path();
         }
 
-        // PNG: 8-byte signature, then IHDR with big-endian width/height at offsets 16/20
-        bool PngSize(const std::string& path, float& w, float& h)
+        // needPixels=false only fills w/h (decoded pixels are dropped after use to save memory)
+        Source& Load(const std::string& path, bool needPixels)
         {
-            std::ifstream f(GameDir() / std::filesystem::path(path), std::ios::binary);
-            unsigned char b[24]{};
-            if (!f.read(reinterpret_cast<char*>(b), sizeof(b)) || b[1] != 'P' || b[2] != 'N' || b[3] != 'G') {
-                return false;
+            auto& s = sources[path];
+            if (s.tried && (!needPixels || !s.px.empty() || s.w == 0)) {
+                return s;
             }
-            auto be = [&](int o) { return float((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]); };
-            w = be(16);
-            h = be(20);
-            return true;
+            s.tried = true;
+            std::ifstream f(GameDir() / std::filesystem::path(reinterpret_cast<const char8_t*>(path.c_str())), std::ios::binary);
+            if (!f) {
+                logger::warn("Image not found: {}", path);
+                return s;
+            }
+            std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(f)), {});
+            int  w = 0, h = 0, n = 0;
+            auto data = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &n, 4);
+            if (!data) {
+                logger::warn("Can't decode image {} ({})", path, stbi_failure_reason());
+                return s;
+            }
+            s.w = w;
+            s.h = h;
+            s.px.resize(static_cast<size_t>(w) * h * 5);
+            for (size_t i = 0, n4 = static_cast<size_t>(w) * h; i < n4; ++i) {
+                const float a = data[i * 4 + 3] / 255.0f, wt = a + kEps;
+                s.px[i * 5 + 0] = data[i * 4 + 0] / 255.0f * wt;
+                s.px[i * 5 + 1] = data[i * 4 + 1] / 255.0f * wt;
+                s.px[i * 5 + 2] = data[i * 4 + 2] / 255.0f * wt;
+                s.px[i * 5 + 3] = a;
+                s.px[i * 5 + 4] = wt;
+            }
+            stbi_image_free(data);
+            return s;
+        }
+
+        // Area (box) filter along one axis, exact fractional coverage. Good for any downscale ratio.
+        std::vector<float> ResizeAxis(const std::vector<float>& in, int w, int h, int outLen, bool horizontal)
+        {
+            const int inLen = horizontal ? w : h, other = horizontal ? h : w;
+            const int ow = horizontal ? outLen : w, oh = horizontal ? h : outLen;
+            std::vector<float> out(static_cast<size_t>(ow) * oh * 5, 0.0f);
+            const double scale = static_cast<double>(inLen) / outLen;
+            for (int o = 0; o < outLen; ++o) {
+                const double s0 = o * scale, s1 = (o + 1) * scale;
+                for (int i = static_cast<int>(s0); i < std::min(inLen, static_cast<int>(std::ceil(s1))); ++i) {
+                    const float wgt = static_cast<float>((std::min<double>(s1, i + 1) - std::max<double>(s0, i)) / scale);
+                    if (wgt <= 0.0f) continue;
+                    for (int k = 0; k < other; ++k) {
+                        const size_t src = horizontal ? (static_cast<size_t>(k) * w + i) : (static_cast<size_t>(i) * w + k);
+                        const size_t dst = horizontal ? (static_cast<size_t>(k) * ow + o) : (static_cast<size_t>(o) * ow + k);
+                        for (int c = 0; c < 5; ++c) out[dst * 5 + c] += in[src * 5 + c] * wgt;
+                    }
+                }
+            }
+            return out;
+        }
+
+        Texture Create(const Source& s, int dw, int dh)
+        {
+            std::vector<float> px = s.px;
+            int                w = s.w, h = s.h;
+            if (dw != w) { px = ResizeAxis(px, w, h, dw, true); w = dw; }
+            if (dh != h) { px = ResizeAxis(px, w, h, dh, false); h = dh; }
+
+            std::vector<std::uint8_t> rgba(static_cast<size_t>(w) * h * 4);
+            auto q = [](float v) { return static_cast<std::uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+            for (size_t i = 0, n = static_cast<size_t>(w) * h; i < n; ++i) {
+                const float wt = std::max(px[i * 5 + 4], 1e-8f);
+                rgba[i * 4 + 0] = q(px[i * 5 + 0] / wt);
+                rgba[i * 4 + 1] = q(px[i * 5 + 1] / wt);
+                rgba[i * 4 + 2] = q(px[i * 5 + 2] / wt);
+                rgba[i * 4 + 3] = q(px[i * 5 + 3]);
+            }
+
+            auto device = reinterpret_cast<ID3D11Device*>(RE::BSGraphics::Renderer::GetDevice());
+            if (!device) {
+                logger::error("No D3D11 device yet");
+                return {};
+            }
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = static_cast<UINT>(w);
+            desc.Height = static_cast<UINT>(h);
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;  // not _SRGB: values go to the screen unchanged
+            desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_IMMUTABLE;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA init{ rgba.data(), static_cast<UINT>(w * 4), 0 };
+            ID3D11Texture2D* tex = nullptr;
+            if (FAILED(device->CreateTexture2D(&desc, &init, &tex)) || !tex) {
+                logger::error("CreateTexture2D failed ({}x{})", w, h);
+                return {};
+            }
+            ID3D11ShaderResourceView* srv = nullptr;
+            const HRESULT             hr = device->CreateShaderResourceView(tex, nullptr, &srv);
+            tex->Release();  // the view keeps it alive
+            if (FAILED(hr) || !srv) {
+                logger::error("CreateShaderResourceView failed");
+                return {};
+            }
+            return { reinterpret_cast<ImGuiMCP::ImTextureID>(srv), static_cast<float>(w), static_cast<float>(h) };
         }
     }
 
-    const Texture& Get(const std::string& path)
+    std::pair<float, float> Size(const std::string& path)
+    {
+        if (path.empty()) return { 0.0f, 0.0f };
+        const auto& s = Load(path, false);
+        return { static_cast<float>(s.w), static_cast<float>(s.h) };
+    }
+
+    const Texture& Get(const std::string& path, float drawHeight)
     {
         if (path.empty()) {
             return empty;
         }
-        if (auto it = cache.find(path); it != cache.end()) {
+        auto& s = Load(path, false);
+        if (s.w <= 0 || s.h <= 0) {
+            return empty;
+        }
+        int dh = s.h, dw = s.w;
+        if (drawHeight > 0.5f && drawHeight < s.h) {
+            dh = std::max(1, static_cast<int>(std::lround(drawHeight)));
+            dw = std::max(1, static_cast<int>(std::lround(static_cast<double>(s.w) * dh / s.h)));
+        }
+        const auto key = std::format("{}#{}", path, dh);
+        if (auto it = textures.find(key); it != textures.end()) {
             return it->second;
         }
-        Texture t;
-        if (PngSize(path, t.w, t.h)) {
-            t.id = SKSEMenuFramework::LoadTexture(path, { t.w, t.h });
+        auto& src = Load(path, true);
+        auto  t = src.px.empty() ? Texture{} : Create(src, dw, dh);
+        if (t) {
+            logger::info("Texture {} ({}x{}) -> {}x{}", path, src.w, src.h, dw, dh);
         }
-        if (!t) {
-            logger::warn("Texture not loaded: {} (missing file, or not a PNG)", path);
-        }
-        return cache.emplace(path, t).first->second;
-    }
-
-    const Texture& Pick(const std::vector<std::string>& candidates, float drawSize, bool byHeight)
-    {
-        const Texture* best = nullptr;
-        const Texture* largest = nullptr;
-        auto           dim = [&](const Texture* t) { return byHeight ? t->h : t->w; };
-        for (auto& c : candidates) {
-            const auto& t = Get(c);
-            if (!t) continue;
-            if (!largest || dim(&t) > dim(largest)) largest = &t;
-            if (dim(&t) >= drawSize - 0.5f && (!best || dim(&t) < dim(best))) best = &t;
-        }
-        return best ? *best : (largest ? *largest : empty);
+        src.px.clear();
+        src.px.shrink_to_fit();
+        return textures.emplace(key, t).first->second;
     }
 
     void PushFontPx(float px)

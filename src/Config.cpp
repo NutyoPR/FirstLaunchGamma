@@ -148,6 +148,7 @@ namespace Config
         auto&        s = settings;
 
         r.Bool("General", "bShowOnFirstLaunch", s.showOnFirstLaunch);
+        r.Str("General", "sOpenAt", s.openAt);
         r.Bool("General", "bAlwaysShow", s.alwaysShow);
         r.Float("General", "fMinGamma", s.minGamma);
         r.Float("General", "fMaxGamma", s.maxGamma);
@@ -176,7 +177,7 @@ namespace Config
         }
 
         r.Bool("Logo", "bEnabled", s.logoEnabled);
-        s.logoTextures = r.List("Logo", "sTextures");
+        r.Str("Logo", "sTexture", s.logoTexture);
         r.Float("Logo", "fWidth", s.logoWidth);
         r.Float("Logo", "fCenterY", s.logoCenterY);
         s.sections.clear();
@@ -193,8 +194,8 @@ namespace Config
         r.Bool("Slider", "bEnabled", s.sliderEnabled);
         r.Float("Slider", "fCenterY", s.sliderY);
         r.Float("Slider", "fWidth", s.sliderWidth);
-        s.trackTextures = r.List("Slider", "sTrackTextures");
-        s.thumbTextures = r.List("Slider", "sThumbTextures");
+        r.Str("Slider", "sTrackTexture", s.trackTexture);
+        r.Str("Slider", "sThumbTexture", s.thumbTexture);
         r.Float("Slider", "fTrackHeight", s.trackHeight);
         r.Float("Slider", "fTrackCap", s.trackCap);
         r.Col("Slider", "cTrackTint", s.trackTint);
@@ -258,18 +259,6 @@ namespace Config
         s.designW = std::max(1.0f, s.designW);
         s.designH = std::max(1.0f, s.designH);
         if (s.fontSizes.empty()) s.fontSizes = { 30, 40, 60, 80 };
-        if (s.logoTextures.empty()) {
-            s.logoTextures = { "Data\\Interface\\FirstLaunchGamma\\Skyrim_1200.png", "Data\\Interface\\FirstLaunchGamma\\Skyrim_1600.png",
-                "Data\\Interface\\FirstLaunchGamma\\Skyrim_2400.png" };
-        }
-        if (s.trackTextures.empty()) {
-            s.trackTextures = { "Data\\Interface\\FirstLaunchGamma\\SliderTrack_32.png", "Data\\Interface\\FirstLaunchGamma\\SliderTrack_48.png",
-                "Data\\Interface\\FirstLaunchGamma\\SliderTrack_120.png" };
-        }
-        if (s.thumbTextures.empty()) {
-            s.thumbTextures = { "Data\\Interface\\FirstLaunchGamma\\SliderThumb_64.png", "Data\\Interface\\FirstLaunchGamma\\SliderThumb_96.png",
-                "Data\\Interface\\FirstLaunchGamma\\SliderThumb_200.png" };
-        }
         s.trackCap = std::clamp(s.trackCap, 0.0f, 0.49f);
         if (s.sections.empty()) {
             s.sections = { { 0.337f, 2.0f }, { 0.7045f, 5.0f }, { 1.0f, 63.0f } };
@@ -280,8 +269,8 @@ namespace Config
         ReadIni(StatePath(), state);
         Reader{ state }.Bool("State", "bCompleted", completed);
 
-        logger::info("Config: range [{:.2f},{:.2f}] default {:.2f}, logo {} textures / {} sections, completed={}",
-            s.minGamma, s.maxGamma, s.defaultGamma, s.logoTextures.size(), s.sections.size(), completed);
+        logger::info("Config: open at {}, range [{:.2f},{:.2f}] default {:.2f}, logo {} ({} sections), completed={}",
+            s.openAt, s.minGamma, s.maxGamma, s.defaultGamma, s.logoTexture, s.sections.size(), completed);
     }
 
     bool IsCompleted() { return completed && !settings.alwaysShow; }

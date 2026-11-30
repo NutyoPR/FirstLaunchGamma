@@ -22,6 +22,7 @@ namespace Config
     {
         // [General]
         bool  showOnFirstLaunch = true;
+        std::string openAt = "Startup";    // Startup | MainMenu
         bool  alwaysShow = false;          // debug: show every launch
         float minGamma = 0.6f, maxGamma = 1.4f, defaultGamma = 1.0f;
         float snap = 0.015f;               // slider snaps to default when this close
@@ -40,7 +41,7 @@ namespace Config
 
         // [Logo]
         bool                     logoEnabled = true;
-        std::vector<std::string> logoTextures;   // candidates; the smallest one at least as wide as drawn is used
+        std::string              logoTexture = "Data\\Interface\\FirstLaunchGamma\\Skyrim.png";  // one image, resampled to fit
         float                    logoWidth = 1600.0f, logoCenterY = 505.0f;
         std::vector<LogoSection> sections;
 
@@ -48,8 +49,9 @@ namespace Config
         bool        sliderEnabled = true;
         float       sliderY = 902.0f, sliderWidth = 1040.0f;
         // textures (Skyrim's own slider art); the track is drawn 3-sliced: caps keep their shape, middle stretches
-        std::vector<std::string> trackTextures, thumbTextures;
-        float       trackHeight = 28.0f, trackCap = 0.0667f;  // cap width as a fraction of the track texture width
+        std::string trackTexture = "Data\\Interface\\FirstLaunchGamma\\SliderTrack.png";
+        std::string thumbTexture = "Data\\Interface\\FirstLaunchGamma\\SliderThumb.png";
+        float       trackHeight = 28.0f, trackCap = 0.0667f;  // cap width as a fraction of the track image width
         Color       trackTint{ 255, 255, 255, 255 }, thumbTint{ 255, 255, 255, 255 };
         // fallback drawing when a texture is missing
         float       trackThickness = 4.0f, capSize = 18.0f, thumbW = 52.0f, thumbH = 60.0f, tickHeight = 14.0f;

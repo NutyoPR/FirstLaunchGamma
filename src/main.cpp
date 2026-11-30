@@ -12,6 +12,29 @@
 
 namespace
 {
+    bool shown = false;
+
+    bool ShouldShow() { return !shown && Config::Get().showOnFirstLaunch && !Config::IsCompleted(); }
+    bool OpenAtStartup() { return _stricmp(Config::Get().openAt.c_str(), "MainMenu") != 0; }
+
+    // Skyrim.ini [General] sIntroSequence: the Bethesda logo video, empty when disabled
+    bool HasIntro()
+    {
+        if (auto ini = RE::INISettingCollection::GetSingleton()) {
+            if (auto s = ini->GetSetting("sIntroSequence:General")) {
+                const char* v = s->GetString();
+                return v && *v;
+            }
+        }
+        return true;  // unknown: assume there is one and wait for the main menu
+    }
+
+    void ShowNow(bool instantBlack)
+    {
+        shown = true;
+        Screen::Open(true, instantBlack);
+    }
+
     class MenuWatcher : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
     {
     public:
@@ -27,16 +50,13 @@ namespace
                 return RE::BSEventNotifyControl::kContinue;
             }
             Screen::CheckExternalClose();
-            if (e->opening && e->menuName == RE::MainMenu::MENU_NAME && !shown &&
-                Config::Get().showOnFirstLaunch && !Config::IsCompleted()) {
-                shown = true;
-                Screen::Open(true);
+            // after the intro (or straight away without one) the main menu opens: cover it instantly
+            if (e->opening && e->menuName == RE::MainMenu::MENU_NAME && ShouldShow()) {
+                ShowNow(OpenAtStartup());
             }
             return RE::BSEventNotifyControl::kContinue;
         }
 
-    private:
-        bool shown = false;
     };
 
     void SetupLog()
@@ -61,6 +81,13 @@ namespace
                 return;
             }
             Screen::Register();
+            break;
+        case SKSE::MessagingInterface::kDataLoaded:
+            // no intro video: show before the main menu even starts loading in
+            if (OpenAtStartup() && ShouldShow() && !HasIntro()) {
+                logger::info("No intro video: opening at startup");
+                ShowNow(true);
+            }
             break;
         case SKSE::MessagingInterface::kInputLoaded:
             Gamma::Init();

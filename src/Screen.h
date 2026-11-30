@@ -5,7 +5,9 @@
 namespace Screen
 {
     void Register();                 // create the SMF window + menu entry (kPostLoad)
-    void Open(bool firstLaunch);
+    // instantBlack: background is fully black from the first frame (only the content fades in),
+    // so whatever is loading underneath is never seen
+    void Open(bool firstLaunch, bool instantBlack = false);
     bool AcceptsInput();             // open and not fading out
     void CheckExternalClose();
 

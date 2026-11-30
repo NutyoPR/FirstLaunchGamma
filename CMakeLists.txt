@@ -21,7 +21,8 @@ add_commonlibsse_plugin(${PROJECT_NAME}
         src/Assets.cpp
         src/Screen.cpp)
 
-target_include_directories(${PROJECT_NAME} PRIVATE src)
+find_path(STB_INCLUDE_DIRS "stb_image.h" REQUIRED)
+target_include_directories(${PROJECT_NAME} PRIVATE src ${STB_INCLUDE_DIRS})
 target_compile_definitions(${PROJECT_NAME} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 if(MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/PCH.h")

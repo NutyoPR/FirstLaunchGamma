@@ -15,6 +15,7 @@ namespace Screen
         std::atomic<bool> active{ false };   // opened by us, not resolved yet
         std::atomic<bool> closing{ false };  // fading out
         bool              firstLaunch = false;
+        bool              instantBlack = false;
         float             gamma = 1.0f;      // slider value (actual fGamma)
         float             original = 1.0f;   // fGamma when opened (restored on Back / external close)
         float             time = 0.0f, fadeOut = 0.0f, holdTime = 0.0f;
@@ -85,7 +86,7 @@ namespace Screen
         {
             const auto ts = IG::CalcTextSize(text.c_str());
             IG::SetCursorScreenPos(V(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f));
-            IG::PushStyleColor(IG::ImGuiCol_Text, col | IM_COL32_A_MASK);  // style Alpha fades text
+            IG::PushStyleColor(IG::ImGuiCol_Text, col);  // colour already carries the fade alpha
             IG::TextUnformatted(text.c_str());
             IG::PopStyleColor();
         }
@@ -114,12 +115,13 @@ namespace Screen
         {
             const auto& c = Config::Get();
             if (!c.logoEnabled) return;
-            const float w = c.logoWidth * l.u;
-            const auto& tex = Assets::Pick(c.logoTextures, w);
+            const auto [nw, nh] = Assets::Size(c.logoTexture);
+            if (nw <= 0.0f) return;
+            const auto& tex = Assets::Get(c.logoTexture, c.logoWidth * l.u * nh / nw);
             if (!tex) return;
-            const float h = w * tex.h / tex.w;
+            const float w = c.logoWidth * l.u, h = w * tex.h / tex.w;
             const auto  p = l.P(0, c.logoCenterY);
-            const float x0 = p.x - w * 0.5f, y0 = p.y - h * 0.5f;
+            const float x0 = std::round(p.x - w * 0.5f), y0 = std::round(p.y - h * 0.5f);  // pixel-aligned = sharp
             float       prev = 0.0f;
             for (auto& s : c.sections) {
                 if (s.end > prev) {
@@ -140,11 +142,12 @@ namespace Screen
             const auto  bg = Ui(c.background, alpha);
 
             // track: Skyrim texture, 3-sliced (caps keep their aspect, middle stretches); else drawn
-            const float trackH = c.trackHeight * u;
-            const auto& track = Assets::Pick(c.trackTextures, trackH, true);
+            const float trackH = std::round(c.trackHeight * u);
+            const auto& track = Assets::Get(c.trackTexture, trackH);
             float       trackTop = ty - c.trackThickness * u;
             if (track) {
-                const float L = mid.x - sw * 0.5f, R = mid.x + sw * 0.5f, y0 = ty - trackH * 0.5f, y1 = ty + trackH * 0.5f;
+                const float L = std::round(mid.x - sw * 0.5f), R = std::round(mid.x + sw * 0.5f);
+                const float y0 = std::round(ty - trackH * 0.5f), y1 = y0 + trackH;
                 const float capW = std::min(c.trackCap * track.w * (trackH / track.h), sw * 0.5f), k = c.trackCap;
                 const auto  tint = Ui(c.trackTint, alpha);
                 DL::AddImage(dl, track.id, V(L, y0), V(L + capW, y1), V(0, 0), V(k, 1), tint);
@@ -180,9 +183,9 @@ namespace Screen
 
             // thumb: Skyrim texture centred on the track; else a drawn triangle with a pentagon inset
             const float mx = x0 + t * (x1 - x0), tw = c.thumbW * u, th = c.thumbH * u;
-            if (const auto& thumb = Assets::Pick(c.thumbTextures, th, true)) {
-                const float w = th * thumb.w / thumb.h;
-                DL::AddImage(dl, thumb.id, V(mx - w * 0.5f, ty - th * 0.5f), V(mx + w * 0.5f, ty + th * 0.5f), V(0, 0), V(1, 1), Ui(c.thumbTint, alpha));
+            if (const auto& thumb = Assets::Get(c.thumbTexture, std::round(th))) {
+                const float w = std::round(th) * thumb.w / thumb.h, x = std::round(mx - w * 0.5f), y = std::round(ty - th * 0.5f);
+                DL::AddImage(dl, thumb.id, V(x, y), V(x + w, y + std::round(th)), V(0, 0), V(1, 1), Ui(c.thumbTint, alpha));
             } else {
                 const float bx = mx - tw * 0.5f, by = ty - th * 0.57f;
                 auto        Q = [&](float nx, float ny) { return V(bx + nx * tw, by + ny * th); };
@@ -238,7 +241,7 @@ namespace Screen
             Assets::PushFontPx(c.hintSize * u);
             // measure
             auto iconW = [&](const Hint& h, size_t i) {
-                const auto& t = Assets::Get(h.icons[i]);
+                const auto& t = Assets::Get(h.icons[i], std::round(ih));
                 return t ? ih * t.w / t.h : std::max(ih, IG::CalcTextSize(h.fallback[i].c_str()).x + ih * 0.5f);
             };
             float total = 0.0f;
@@ -254,8 +257,9 @@ namespace Screen
                 const float start = x;
                 for (size_t i = 0; i < h.icons.size(); ++i) {
                     const float w = iconW(h, i);
-                    if (const auto& t = Assets::Get(h.icons[i])) {
-                        DL::AddImage(dl, t.id, V(x, row.y - ih * 0.5f), V(x + w, row.y + ih * 0.5f), V(0, 0), V(1, 1), Ui(c.iconTint, alpha));
+                    if (const auto& t = Assets::Get(h.icons[i], std::round(ih))) {
+                        const float ix = std::round(x), iy = std::round(row.y - ih * 0.5f);
+                        DL::AddImage(dl, t.id, V(ix, iy), V(ix + w, iy + std::round(ih)), V(0, 0), V(1, 1), Ui(c.iconTint, alpha));
                     } else {
                         DL::AddRect(dl, V(x, row.y - ih * 0.45f), V(x + w, row.y + ih * 0.45f), Ui(c.hintColor, alpha), ih * 0.12f, 0, 2.0f * u);
                         TextAt(V(x + w * 0.5f, row.y), h.fallback[i], Ui(c.hintColor, alpha));
@@ -294,13 +298,14 @@ namespace Screen
         SKSEMenuFramework::AddInputEvent(Input::OnInput);
     }
 
-    void Open(bool isFirstLaunch)
+    void Open(bool isFirstLaunch, bool isInstantBlack)
     {
         if (!window || !Gamma::Init()) {
             return;
         }
         const auto& c = Config::Get();
         firstLaunch = isFirstLaunch;
+        instantBlack = isInstantBlack;
         original = Gamma::Get();
         gamma = std::clamp(original, c.minGamma, c.maxGamma);
         time = fadeOut = holdTime = 0.0f;
@@ -309,7 +314,7 @@ namespace Screen
         closing = false;
         active = true;
         window->IsOpen = true;
-        logger::info("Calibration opened ({}), fGamma={:.3f}", firstLaunch ? "first launch" : "menu", original);
+        logger::info("Calibration opened ({}{}), fGamma={:.3f}", firstLaunch ? "first launch" : "menu", instantBlack ? ", instant black" : "", original);
     }
 
     bool AcceptsInput() { return active && !closing; }
@@ -369,8 +374,9 @@ namespace Screen
         const auto l = MakeLayout();
         IG::SetNextWindowPos(V(l.X, l.Y), IG::ImGuiCond_Always);
         IG::SetNextWindowSize(V(l.W, l.H), IG::ImGuiCond_Always);
-        IG::PushStyleVar(IG::ImGuiStyleVar_Alpha, alpha);
-        IG::PushStyleColor(IG::ImGuiCol_WindowBg, Ui(c.background, 1.0f));
+        // content fades with `alpha`; the background is solid from frame one when instantBlack
+        const float bgAlpha = (instantBlack && !closing) ? 1.0f : alpha;
+        IG::PushStyleColor(IG::ImGuiCol_WindowBg, Ui(c.background, bgAlpha));
         IG::PushStyleVar(IG::ImGuiStyleVar_WindowRounding, 0.0f);
         IG::PushStyleVar(IG::ImGuiStyleVar_WindowBorderSize, 0.0f);
         IG::Begin("##FirstLaunchGamma", nullptr,
@@ -385,7 +391,7 @@ namespace Screen
         DrawHints(dl, l, alpha, clickedConfirm, clickedBack);
 
         IG::End();
-        IG::PopStyleVar(3);
+        IG::PopStyleVar(2);
         IG::PopStyleColor();
 
         if (!closing) {
@@ -397,7 +403,7 @@ namespace Screen
     void __stdcall RenderSection()
     {
         IG::Text("Brightness (fGamma): %.2f", Gamma::Get());
-        if (IG::Button("Open calibration screen")) {
+        if (IG::Button("Open calibration screen")) {  // from the menu: normal fade-in
             if (auto mainWin = SKSEMenuFramework::GetMainWindow()) {
                 mainWin->IsOpen = false;
             }
