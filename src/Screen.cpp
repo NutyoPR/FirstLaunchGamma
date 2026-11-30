@@ -19,6 +19,9 @@ namespace Screen
         float             gamma = 1.0f;      // slider value (actual fGamma)
         float             original = 1.0f;   // fGamma when opened (restored on Back / external close)
         float             time = 0.0f, fadeOut = 0.0f, holdTime = 0.0f;
+        int               soundTick = 0;           // slider value (in steps) last time a tick sound played
+        float             soundTimer = 0.0f;
+        std::string       lastHover;               // hovered footer button, for the focus sound
         int               frames = 0;
 
         // ---- layout: design units -> screen pixels, scaled to fit and centred ----
@@ -82,6 +85,16 @@ namespace Screen
             Gamma::Set(gamma);
         }
 
+        // Skyrim's own UI sounds, by sound descriptor editor ID (same ones vanilla menus use)
+        void Sound(const std::string& editorID)
+        {
+            if (Config::Get().soundsEnabled && !editorID.empty()) {
+                RE::PlaySound(editorID.c_str());
+            }
+        }
+
+        int Tick(float g) { return static_cast<int>(std::lround(g / std::max(0.001f, Config::Get().step))); }
+
         void TextAt(IG::ImVec2 center, const std::string& text, IG::ImU32 col)
         {
             const auto ts = IG::CalcTextSize(text.c_str());
@@ -93,6 +106,7 @@ namespace Screen
 
         void Close(bool confirm)
         {
+            Sound(confirm ? Config::Get().soundConfirm : Config::Get().soundBack);
             if (confirm) {
                 SetGamma(gamma);
                 Gamma::Save();
@@ -221,7 +235,7 @@ namespace Screen
             const char*              id = nullptr;  // null = not clickable
         };
 
-        void DrawHints(IG::ImDrawList* dl, const Layout& l, float alpha, bool& clickedConfirm, bool& clickedBack)
+        void DrawHints(IG::ImDrawList* dl, const Layout& l, float alpha, bool& clickedConfirm, bool& clickedBack, std::string& hoveredId)
         {
             const auto& c = Config::Get();
             if (!c.hintsEnabled) return;
@@ -273,6 +287,7 @@ namespace Screen
                     IG::SetCursorScreenPos(V(start - 6 * u, row.y - ih * 0.6f));
                     const bool pressed = IG::InvisibleButton(h.id, V(x + lw - start + 12 * u, ih * 1.2f));
                     hovered = IG::IsItemHovered() && !closing;
+                    if (hovered) hoveredId = h.id;
                     if (pressed && !closing) {
                         (std::string_view(h.id) == "##flg_confirm" ? clickedConfirm : clickedBack) = true;
                     }
@@ -308,7 +323,9 @@ namespace Screen
         instantBlack = isInstantBlack;
         original = Gamma::Get();
         gamma = std::clamp(original, c.minGamma, c.maxGamma);
-        time = fadeOut = holdTime = 0.0f;
+        time = fadeOut = holdTime = soundTimer = 0.0f;
+        soundTick = Tick(gamma);
+        lastHover.clear();
         frames = 0;
         Input::Reset();
         closing = false;
@@ -384,15 +401,28 @@ namespace Screen
                 IG::ImGuiWindowFlags_NoNav | IG::ImGuiWindowFlags_NoScrollWithMouse);
         auto dl = IG::GetWindowDrawList();
 
-        bool clickedConfirm = false, clickedBack = false;
+        bool        clickedConfirm = false, clickedBack = false;
+        std::string hoveredId;
         DrawLogo(dl, l, alpha);
         DrawSlider(dl, l, alpha);
         DrawInstruction(l, alpha);
-        DrawHints(dl, l, alpha, clickedConfirm, clickedBack);
+        DrawHints(dl, l, alpha, clickedConfirm, clickedBack, hoveredId);
 
         IG::End();
         IG::PopStyleVar(2);
         IG::PopStyleColor();
+
+        // sounds: hover a button, and a tick whenever the slider value changes (like Skyrim's settings sliders)
+        if (!closing) {
+            if (!hoveredId.empty() && hoveredId != lastHover) Sound(c.soundFocus);
+            lastHover = hoveredId;
+            soundTimer += dt;
+            if (const int tick = Tick(gamma); tick != soundTick && soundTimer >= c.sliderSoundInterval) {
+                Sound(c.soundSlider);
+                soundTick = tick;
+                soundTimer = 0.0f;
+            }
+        }
 
         if (!closing) {
             if (clickedConfirm || confirmKey) Close(true);

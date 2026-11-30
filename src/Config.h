@@ -33,6 +33,11 @@ namespace Config
         bool  backMarksCompleted = true;   // Esc/B on first launch: don't ask again
         bool  gammaAffectsUI = false;      // run UI colours through the gamma curve too
 
+        // [Sounds] game sound descriptors (editor IDs), so UI sound replacers apply here too. Empty = silent.
+        bool        soundsEnabled = true;
+        std::string soundFocus = "UIMenuFocus", soundSlider = "UIMenuPrevNext", soundConfirm = "UIMenuOK", soundBack = "UIMenuCancel";
+        float       sliderSoundInterval = 0.04f;  // min seconds between slider ticks while dragging / holding
+
         // [Screen]
         float       designW = 2560.0f, designH = 1440.0f;  // layout units; scaled to fit, centred
         Color       background{ 0, 0, 0, 255 };

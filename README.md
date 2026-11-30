@@ -10,6 +10,7 @@ vanilla `fGamma` setting (Settings > Display > Brightness) and saves it to Skyri
 
 Re-open it any time from SKSE Menu Framework > First Launch Gamma > Brightness.
 Controls: Left/Right (or D-pad / left stick / mouse) to adjust, Enter / A to confirm, Esc / B to go back.
+Uses Skyrim's own UI sounds (UIMenuFocus, UIMenuPrevNext, UIMenuOK, UIMenuCancel), so UI sound replacers apply.
 
 ## How it works
 - Skyrim applies brightness as `pow(x, 1/fGamma)` on its final 8-bit output: higher is brighter

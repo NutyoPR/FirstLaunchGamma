@@ -164,6 +164,13 @@ namespace Config
         r.Bool("General", "bBackMarksCompleted", s.backMarksCompleted);
         r.Bool("General", "bGammaAffectsUI", s.gammaAffectsUI);
 
+        r.Bool("Sounds", "bEnabled", s.soundsEnabled);
+        r.Str("Sounds", "sFocus", s.soundFocus);
+        r.Str("Sounds", "sSlider", s.soundSlider);
+        r.Str("Sounds", "sConfirm", s.soundConfirm);
+        r.Str("Sounds", "sBack", s.soundBack);
+        r.Float("Sounds", "fSliderInterval", s.sliderSoundInterval);
+
         r.Float("Screen", "fDesignWidth", s.designW);
         r.Float("Screen", "fDesignHeight", s.designH);
         r.Col("Screen", "cBackground", s.background);
