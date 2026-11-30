@@ -52,6 +52,15 @@ namespace Assets
             }
             std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(f)), {});
             int  w = 0, h = 0, n = 0;
+            if (!needPixels) {  // size only: read the header, don't decode
+                if (stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &n)) {
+                    s.w = w;
+                    s.h = h;
+                } else {
+                    logger::warn("Can't read image {} ({})", path, stbi_failure_reason());
+                }
+                return s;
+            }
             auto data = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &n, 4);
             if (!data) {
                 logger::warn("Can't decode image {} ({})", path, stbi_failure_reason());

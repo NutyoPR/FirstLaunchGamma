@@ -38,7 +38,7 @@ namespace Input
             } else if (btn && btn->IsPressed()) {
                 usingGamepad = true;
             }
-        } else if (device == RE::INPUT_DEVICE::kKeyboard && btn && btn->IsPressed()) {
+        } else if ((device == RE::INPUT_DEVICE::kKeyboard || device == RE::INPUT_DEVICE::kMouse) && btn && btn->IsPressed()) {
             usingGamepad = false;
         }
 

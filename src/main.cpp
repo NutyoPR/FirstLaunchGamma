@@ -65,7 +65,12 @@ namespace
         if (!dir) {
             return;
         }
-        auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "FirstLaunchGamma.log").string(), true);
+        std::shared_ptr<spdlog::sinks::basic_file_sink_mt> sink;
+        try {
+            sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "FirstLaunchGamma.log").string(), true);
+        } catch (...) {
+            return;  // e.g. Documents path not representable in the ANSI code page: run without a log
+        }
         auto log = std::make_shared<spdlog::logger>("log", std::move(sink));
         log->set_level(spdlog::level::info);
         log->flush_on(spdlog::level::info);

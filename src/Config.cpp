@@ -15,6 +15,12 @@ namespace Config
             return s;
         }
 
+        std::string PathStr(const std::filesystem::path& p)
+        {
+            const auto u8 = p.u8string();
+            return { reinterpret_cast<const char*>(u8.data()), u8.size() };
+        }
+
         std::string Trim(const std::string& s)
         {
             const auto b = s.find_first_not_of(" \t\r\n");
@@ -54,7 +60,7 @@ namespace Config
                 }
                 ini[section][Lower(Trim(line.substr(0, eq)))] = value;
             }
-            logger::info("Read {}", path.string());
+            logger::info("Read {}", PathStr(path));
         }
 
         struct Reader
@@ -141,9 +147,20 @@ namespace Config
 
     void Load()
     {
-        Ini ini;
+        Ini ini, custom;
         ReadIni(ConfigDir() / "FirstLaunchGamma.ini", ini);
-        ReadIni(ConfigDir() / "Custom.ini", ini);  // modpack overrides win
+        ReadIni(ConfigDir() / "Custom.ini", custom);  // modpack overrides win
+        // if Custom.ini defines logo sections, they replace the default ones entirely
+        // (otherwise e.g. a 2-section logo would inherit the default fSection3*)
+        if (auto cl = custom.find("logo"); cl != custom.end()) {
+            const bool customSections = std::ranges::any_of(cl->second, [](auto& kv) { return kv.first.starts_with("fsection"); });
+            if (auto bl = ini.find("logo"); customSections && bl != ini.end()) {
+                std::erase_if(bl->second, [](auto& kv) { return kv.first.starts_with("fsection"); });
+            }
+        }
+        for (auto& [sec, keys] : custom) {
+            for (auto& [k, v] : keys) ini[sec][k] = v;
+        }
         const Reader r{ ini };
         auto&        s = settings;
 
@@ -290,7 +307,7 @@ namespace Config
         f << "; First Launch Gamma: delete this file (or set bCompleted=0) to see the calibration screen again.\n"
              "[State]\nbCompleted=1\n";
         if (!f) {
-            logger::error("Couldn't write {}", path.string());
+            logger::error("Couldn't write {}", PathStr(path));
         }
     }
 }

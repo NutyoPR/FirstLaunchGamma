@@ -19,6 +19,7 @@ namespace Screen
         float             gamma = 1.0f;      // slider value (actual fGamma)
         float             original = 1.0f;   // fGamma when opened (restored on Back / external close)
         float             time = 0.0f, fadeOut = 0.0f, holdTime = 0.0f;
+        float             alphaNow = 0.0f, fadeFrom = 1.0f;  // fade-out starts from wherever the fade-in was
         int               soundTick = 0;           // slider value (in steps) last time a tick sound played
         float             soundTimer = 0.0f;
         std::string       lastHover;               // hovered footer button, for the focus sound
@@ -74,11 +75,12 @@ namespace Screen
             return Rgba(r, g, b, alpha * c.a / 255.0f);
         }
 
-        void SetGamma(float g)
+        // snap: only for mouse drags. Keys / d-pad / stick move in small steps and must pass through freely.
+        void SetGamma(float g, bool snap = false)
         {
             const auto& c = Config::Get();
             g = std::clamp(g, c.minGamma, c.maxGamma);
-            if (std::abs(g - c.defaultGamma) < c.snap) {
+            if (snap && std::abs(g - c.defaultGamma) < c.snap) {
                 g = c.defaultGamma;
             }
             gamma = g;
@@ -122,6 +124,7 @@ namespace Screen
             Input::Reset();
             closing = true;
             fadeOut = 0.0f;
+            fadeFrom = alphaNow;
         }
 
         // ---------------------------------------------------------------- elements
@@ -191,7 +194,7 @@ namespace Screen
             IG::SetCursorScreenPos(V(x0 - grab, ty - c.thumbH * u * 0.6f));
             IG::InvisibleButton("##flg_slider", V(x1 - x0 + grab * 2, c.thumbH * u * 1.2f));
             if (IG::IsItemActive() && !closing) {
-                SetGamma(c.minGamma + std::clamp((IG::GetMousePos().x - x0) / (x1 - x0), 0.0f, 1.0f) * range);
+                SetGamma(c.minGamma + std::clamp((IG::GetMousePos().x - x0) / (x1 - x0), 0.0f, 1.0f) * range, true);
                 Input::usingGamepad = false;
             }
 
@@ -245,11 +248,11 @@ namespace Screen
             auto        icon = [&](const std::string& f) { return c.iconPath + f; };
 
             std::vector<Hint> hints;
-            if (pad) hints.push_back({ { icon(ps ? c.psAdjust : c.xbAdjust) }, { "LS" }, c.labelAdjust });
+            if (pad) hints.push_back({ { icon(ps ? c.psAdjust : c.xbAdjust) }, { ps ? "L" : "LS" }, c.labelAdjust });
             else     hints.push_back({ { icon(c.kbLeft), icon(c.kbRight) }, { "<", ">" }, c.labelAdjust });
-            hints.push_back({ { icon(pad ? (ps ? c.psConfirm : c.xbConfirm) : c.kbConfirm) }, { pad ? "A" : "Enter" }, c.labelConfirm, "##flg_confirm" });
+            hints.push_back({ { icon(pad ? (ps ? c.psConfirm : c.xbConfirm) : c.kbConfirm) }, { pad ? (ps ? "X" : "A") : "Enter" }, c.labelConfirm, "##flg_confirm" });
             if (c.allowBack) {
-                hints.push_back({ { icon(pad ? (ps ? c.psBack : c.xbBack) : c.kbBack) }, { pad ? "B" : "Esc" }, c.labelBack, "##flg_back" });
+                hints.push_back({ { icon(pad ? (ps ? c.psBack : c.xbBack) : c.kbBack) }, { pad ? (ps ? "O" : "B") : "Esc" }, c.labelBack, "##flg_back" });
             }
 
             Assets::PushFontPx(c.hintSize * u);
@@ -323,7 +326,8 @@ namespace Screen
         instantBlack = isInstantBlack;
         original = Gamma::Get();
         gamma = std::clamp(original, c.minGamma, c.maxGamma);
-        time = fadeOut = holdTime = soundTimer = 0.0f;
+        time = fadeOut = holdTime = soundTimer = alphaNow = 0.0f;
+        fadeFrom = 1.0f;
         soundTick = Tick(gamma);
         lastHover.clear();
         frames = 0;
@@ -359,6 +363,10 @@ namespace Screen
         // ---- input -> gamma ----
         const float range = c.maxGamma - c.minGamma;
         bool        confirmKey = false, backKey = false;
+        if (io.AppFocusLost) {  // alt-tab while holding a key: the key-up never arrives
+            Input::holdDir = 0;
+            Input::stickX = 0.0f;
+        }
         if (!closing && frames > 5) {
             if (int n = Input::pendingSteps.exchange(0); n != 0) SetGamma(gamma + n * c.step);
             if (int dir = Input::holdDir.load(); dir != 0) {
@@ -380,7 +388,7 @@ namespace Screen
         float alpha = c.fadeIn > 0.0f ? Smooth(time / c.fadeIn) : 1.0f;
         if (closing) {
             fadeOut += dt;
-            alpha = std::min(alpha, c.fadeOut > 0.0f ? 1.0f - Smooth(fadeOut / c.fadeOut) : 0.0f);
+            alpha = fadeFrom * (c.fadeOut > 0.0f ? 1.0f - Smooth(fadeOut / c.fadeOut) : 0.0f);
             if (fadeOut >= c.fadeOut) {
                 active = false;
                 window->IsOpen = false;
@@ -388,7 +396,12 @@ namespace Screen
             }
         }
 
+        alphaNow = alpha;
+
         const auto l = MakeLayout();
+        if (l.W <= 1.0f || l.H <= 1.0f || l.u <= 0.0f) {  // minimized: nothing to draw
+            return;
+        }
         IG::SetNextWindowPos(V(l.X, l.Y), IG::ImGuiCond_Always);
         IG::SetNextWindowSize(V(l.W, l.H), IG::ImGuiCond_Always);
         // content fades with `alpha`; the background is solid from frame one when instantBlack
