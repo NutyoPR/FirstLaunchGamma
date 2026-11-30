@@ -12,7 +12,9 @@
 
 namespace
 {
-    bool shown = false;
+    bool              shown = false;
+    bool              menuSinkAdded = false;
+    std::atomic<bool> openOnFirstFrame{ false };  // no intro: show on the very first rendered frame
 
     bool ShouldShow() { return !shown && Config::Get().showOnFirstLaunch && !Config::IsCompleted(); }
     bool OpenAtStartup() { return _stricmp(Config::Get().openAt.c_str(), "MainMenu") != 0; }
@@ -31,8 +33,19 @@ namespace
 
     void ShowNow(bool instantBlack)
     {
-        shown = true;
-        Screen::Open(true, instantBlack);
+        if (Screen::Open(true, instantBlack)) {
+            shown = true;  // if it couldn't open yet (settings not loaded), the next trigger retries
+            openOnFirstFrame = false;
+        }
+    }
+
+    // SKSE Menu Framework draws from the game's very first frame, loading screens included
+    void __stdcall OnFrameworkEvent(SKSEMenuFramework::Model::EventType type)
+    {
+        if (type == SKSEMenuFramework::Model::kBeforeRender && openOnFirstFrame && ShouldShow()) {
+            logger::info("Opening on the first frame (no intro video)");
+            ShowNow(true);
+        }
     }
 
     class MenuWatcher : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
@@ -50,9 +63,18 @@ namespace
                 return RE::BSEventNotifyControl::kContinue;
             }
             Screen::CheckExternalClose();
-            // after the intro (or straight away without one) the main menu opens: cover it instantly
-            if (e->opening && e->menuName == RE::MainMenu::MENU_NAME && ShouldShow()) {
-                ShowNow(OpenAtStartup());
+            if (!e->opening || !ShouldShow()) {
+                return RE::BSEventNotifyControl::kContinue;
+            }
+            if (OpenAtStartup()) {
+                // after the intro, the first loading screen / main menu: cover it instantly, load underneath
+                if (e->menuName == RE::LoadingMenu::MENU_NAME || e->menuName == RE::MistMenu::MENU_NAME ||
+                    e->menuName == RE::MainMenu::MENU_NAME) {
+                    logger::info("Opening over {}", e->menuName.c_str());
+                    ShowNow(true);
+                }
+            } else if (e->menuName == RE::MainMenu::MENU_NAME) {
+                ShowNow(false);
             }
             return RE::BSEventNotifyControl::kContinue;
         }
@@ -86,18 +108,23 @@ namespace
                 return;
             }
             Screen::Register();
-            break;
-        case SKSE::MessagingInterface::kDataLoaded:
-            // no intro video: show before the main menu even starts loading in
-            if (OpenAtStartup() && ShouldShow() && !HasIntro()) {
-                logger::info("No intro video: opening at startup");
-                ShowNow(true);
+            SKSEMenuFramework::AddEvent(OnFrameworkEvent, 1.0f);
+            if (OpenAtStartup() && ShouldShow()) {
+                openOnFirstFrame = !HasIntro();
+                logger::info("Startup mode: {}", openOnFirstFrame ? "no intro, first frame" : "intro, after it");
+            }
+            if (auto ui = RE::UI::GetSingleton()) {  // as early as possible, to catch the first loading screen
+                ui->AddEventSink<RE::MenuOpenCloseEvent>(MenuWatcher::Get());
+                menuSinkAdded = true;
             }
             break;
         case SKSE::MessagingInterface::kInputLoaded:
             Gamma::Init();
-            if (auto ui = RE::UI::GetSingleton()) {
-                ui->AddEventSink<RE::MenuOpenCloseEvent>(MenuWatcher::Get());
+            if (!menuSinkAdded) {
+                if (auto ui = RE::UI::GetSingleton()) {
+                    ui->AddEventSink<RE::MenuOpenCloseEvent>(MenuWatcher::Get());
+                    menuSinkAdded = true;
+                }
             }
             break;
         default:

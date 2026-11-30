@@ -316,10 +316,10 @@ namespace Screen
         SKSEMenuFramework::AddInputEvent(Input::OnInput);
     }
 
-    void Open(bool isFirstLaunch, bool isInstantBlack)
+    bool Open(bool isFirstLaunch, bool isInstantBlack)
     {
         if (!window || !Gamma::Init()) {
-            return;
+            return false;
         }
         const auto& c = Config::Get();
         firstLaunch = isFirstLaunch;
@@ -336,6 +336,7 @@ namespace Screen
         active = true;
         window->IsOpen = true;
         logger::info("Calibration opened ({}{}), fGamma={:.3f}", firstLaunch ? "first launch" : "menu", instantBlack ? ", instant black" : "", original);
+        return true;
     }
 
     bool AcceptsInput() { return active && !closing; }
