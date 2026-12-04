@@ -14,8 +14,21 @@ namespace Config
 
     struct LogoSection
     {
-        float end = 1.0f;    // right edge of this section, 0..1 of the texture width
-        float level = 0.0f;  // game output level (0..255) at fGamma 1.0; goes through the gamma curve
+        float start = -1.0f;  // left edge, 0..1 of the image width; -1 = where the previous section ended
+        float end = 1.0f;     // right edge, 0..1 of the image width
+        float top = 0.0f;     // top / bottom edge, 0..1 of the image height (for logos with several lines)
+        float bottom = 1.0f;
+        float level = 0.0f;   // game output level (0..255) at fGamma 1.0; goes through the gamma curve
+    };
+
+    // [Image1]..[Image16]: extra artwork (ornaments, dividers, frames) placed anywhere on the screen
+    struct Decor
+    {
+        std::string texture;
+        float       x = 0.0f, y = 720.0f;  // centre, design units (x from the middle)
+        float       width = 400.0f;        // height follows the image's aspect ratio
+        Color       tint{ 255, 255, 255, 255 };
+        bool        applyGamma = false;    // true: brightens / darkens with the slider like the logo
     };
 
     struct Settings
@@ -49,6 +62,8 @@ namespace Config
         std::string              logoTexture = "Data\\Interface\\FirstLaunchGamma\\Skyrim.png";  // one image, resampled to fit
         float                    logoWidth = 1600.0f, logoCenterY = 505.0f;
         std::vector<LogoSection> sections;
+
+        std::vector<Decor> decor;
 
         // [Slider]
         bool        sliderEnabled = true;

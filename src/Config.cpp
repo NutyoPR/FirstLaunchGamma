@@ -4,8 +4,8 @@ namespace Config
 {
     namespace
     {
-        Settings settings;
-        bool     completed = false;
+        Settings          settings;
+        std::atomic<bool> completed{ false };  // written on the render thread, read on the main thread
 
         using Ini = std::map<std::string, std::map<std::string, std::string>>;  // lower-case keys
 
@@ -150,14 +150,8 @@ namespace Config
         Ini ini, custom;
         ReadIni(ConfigDir() / "FirstLaunchGamma.ini", ini);
         ReadIni(ConfigDir() / "Custom.ini", custom);  // modpack overrides win
-        // if Custom.ini defines logo sections, they replace the default ones entirely
-        // (otherwise e.g. a 2-section logo would inherit the default fSection3*)
-        if (auto cl = custom.find("logo"); cl != custom.end()) {
-            const bool customSections = std::ranges::any_of(cl->second, [](auto& kv) { return kv.first.starts_with("fsection"); });
-            if (auto bl = ini.find("logo"); customSections && bl != ini.end()) {
-                std::erase_if(bl->second, [](auto& kv) { return kv.first.starts_with("fsection"); });
-            }
-        }
+        // per-key merge: Custom.ini only overrides the keys it sets
+        // (a logo with fewer sections ends the list with fSectionNEnd=-1)
         for (auto& [sec, keys] : custom) {
             for (auto& [k, v] : keys) ini[sec][k] = v;
         }
@@ -195,7 +189,9 @@ namespace Config
         if (auto sizes = r.List("Screen", "sFontSizes"); !sizes.empty()) {
             s.fontSizes.clear();
             for (auto& f : sizes) {
-                try { s.fontSizes.push_back(std::stof(f)); } catch (...) {}
+                try {
+                    if (const float v = std::stof(f); v > 0.0f) s.fontSizes.push_back(v);
+                } catch (...) {}
             }
             std::ranges::sort(s.fontSizes);
         }
@@ -211,8 +207,27 @@ namespace Config
             r.Float("Logo", std::format("fSection{}End", i).c_str(), end);
             if (end < 0.0f) break;
             sec.end = std::clamp(end, 0.0f, 1.0f);
+            r.Float("Logo", std::format("fSection{}Start", i).c_str(), sec.start);
+            r.Float("Logo", std::format("fSection{}Top", i).c_str(), sec.top);
+            r.Float("Logo", std::format("fSection{}Bottom", i).c_str(), sec.bottom);
             r.Float("Logo", std::format("fSection{}Level", i).c_str(), sec.level);
+            sec.top = std::clamp(sec.top, 0.0f, 1.0f);
+            sec.bottom = std::clamp(sec.bottom, sec.top, 1.0f);
             s.sections.push_back(sec);
+        }
+
+        s.decor.clear();
+        for (int i = 1; i <= 16; ++i) {
+            const auto sec = std::format("Image{}", i);
+            Decor      d;
+            r.Str(sec.c_str(), "sTexture", d.texture);
+            if (d.texture.empty()) continue;
+            r.Float(sec.c_str(), "fX", d.x);
+            r.Float(sec.c_str(), "fY", d.y);
+            r.Float(sec.c_str(), "fWidth", d.width);
+            r.Col(sec.c_str(), "cTint", d.tint);
+            r.Bool(sec.c_str(), "bApplyGamma", d.applyGamma);
+            s.decor.push_back(d);
         }
 
         r.Bool("Slider", "bEnabled", s.sliderEnabled);
@@ -285,16 +300,18 @@ namespace Config
         if (s.fontSizes.empty()) s.fontSizes = { 30, 40, 60, 80 };
         s.trackCap = std::clamp(s.trackCap, 0.0f, 0.49f);
         if (s.sections.empty()) {
-            s.sections = { { 0.337f, 2.0f }, { 0.7045f, 5.0f }, { 1.0f, 63.0f } };
+            s.sections = { { -1.0f, 0.337f, 0.0f, 1.0f, 2.0f }, { -1.0f, 0.7045f, 0.0f, 1.0f, 5.0f }, { -1.0f, 1.0f, 0.0f, 1.0f, 63.0f } };
         }
 
         // completion state (outside Data)
         Ini state;
         ReadIni(StatePath(), state);
-        Reader{ state }.Bool("State", "bCompleted", completed);
+        bool done = false;
+        Reader{ state }.Bool("State", "bCompleted", done);
+        completed = done;
 
         logger::info("Config: open at {}, range [{:.2f},{:.2f}] default {:.2f}, logo {} ({} sections), completed={}",
-            s.openAt, s.minGamma, s.maxGamma, s.defaultGamma, s.logoTexture, s.sections.size(), completed);
+            s.openAt, s.minGamma, s.maxGamma, s.defaultGamma, s.logoTexture, s.sections.size(), completed.load());
     }
 
     bool IsCompleted() { return completed && !settings.alwaysShow; }

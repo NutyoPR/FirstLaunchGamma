@@ -87,11 +87,18 @@ namespace Screen
             Gamma::Set(gamma);
         }
 
-        // Skyrim's own UI sounds, by sound descriptor editor ID (same ones vanilla menus use)
+        std::atomic<bool> soundsReady{ false };
+
+        // Skyrim's own UI sounds, by sound descriptor editor ID (same ones vanilla menus use).
+        // Always played on the game's main thread (we render on the render thread), and only once
+        // the game has finished loading: playing during the startup load crashes Skyrim's audio.
         void Sound(const std::string& editorID)
         {
-            if (Config::Get().soundsEnabled && !editorID.empty()) {
-                RE::PlaySound(editorID.c_str());
+            if (!soundsReady || !Config::Get().soundsEnabled || editorID.empty()) {
+                return;
+            }
+            if (auto tasks = SKSE::GetTaskInterface()) {
+                tasks->AddTask([id = editorID]() { RE::PlaySound(id.c_str()); });
             }
         }
 
@@ -111,7 +118,11 @@ namespace Screen
             Sound(confirm ? Config::Get().soundConfirm : Config::Get().soundBack);
             if (confirm) {
                 SetGamma(gamma);
-                Gamma::Save();
+                if (auto tasks = SKSE::GetTaskInterface()) {  // write SkyrimPrefs.ini on the main thread
+                    tasks->AddTask([]() { Gamma::Save(); });
+                } else {
+                    Gamma::Save();
+                }
                 Config::MarkCompleted();
                 logger::info("Confirmed: fGamma={:.3f}", gamma);
             } else {
@@ -140,11 +151,32 @@ namespace Screen
             const auto  p = l.P(0, c.logoCenterY);
             const float x0 = std::round(p.x - w * 0.5f), y0 = std::round(p.y - h * 0.5f);  // pixel-aligned = sharp
             float       prev = 0.0f;
-            for (auto& s : c.sections) {
-                if (s.end > prev) {
-                    DL::AddImage(dl, tex.id, V(x0 + w * prev, y0), V(x0 + w * s.end, y0 + h), V(prev, 0), V(s.end, 1), Level(s.level, alpha));
+            for (auto& s : c.sections) {  // each section is a rectangle of the image at its own level
+                const float a = s.start >= 0.0f ? s.start : prev;
+                if (s.end > a && s.bottom > s.top) {
+                    DL::AddImage(dl, tex.id, V(x0 + w * a, y0 + h * s.top), V(x0 + w * s.end, y0 + h * s.bottom),
+                        V(a, s.top), V(s.end, s.bottom), Level(s.level, alpha));
                 }
                 prev = s.end;
+            }
+        }
+
+        void DrawDecor(IG::ImDrawList* dl, const Layout& l, float alpha)
+        {
+            for (auto& d : Config::Get().decor) {
+                const auto [nw, nh] = Assets::Size(d.texture);
+                if (nw <= 0.0f) continue;
+                const float w = std::round(d.width * l.u), h = std::round(w * nh / nw);
+                const auto& tex = Assets::Get(d.texture, h);
+                if (!tex) continue;
+                const auto  p = l.P(d.x, d.y);
+                const float x0 = std::round(p.x - w * 0.5f), y0 = std::round(p.y - h * 0.5f);
+                auto        col = Ui(d.tint, alpha);
+                if (d.applyGamma) {
+                    auto g = [](float v) { return Gamma::Apply(v, gamma); };
+                    col = Rgba(g(d.tint.r / 255.0f), g(d.tint.g / 255.0f), g(d.tint.b / 255.0f), alpha * d.tint.a / 255.0f);
+                }
+                DL::AddImage(dl, tex.id, V(x0, y0), V(x0 + w, y0 + h), V(0, 0), V(1, 1), col);
             }
         }
 
@@ -165,7 +197,7 @@ namespace Screen
             if (track) {
                 const float L = std::round(mid.x - sw * 0.5f), R = std::round(mid.x + sw * 0.5f);
                 const float y0 = std::round(ty - trackH * 0.5f), y1 = y0 + trackH;
-                const float capW = std::min(c.trackCap * track.w * (trackH / track.h), sw * 0.5f), k = c.trackCap;
+                const float capW = std::round(std::min(c.trackCap * track.w * (trackH / track.h), sw * 0.5f)), k = c.trackCap;
                 const auto  tint = Ui(c.trackTint, alpha);
                 DL::AddImage(dl, track.id, V(L, y0), V(L + capW, y1), V(0, 0), V(k, 1), tint);
                 DL::AddImage(dl, track.id, V(L + capW, y0), V(R - capW, y1), V(k, 0), V(1 - k, 1), tint);
@@ -182,6 +214,7 @@ namespace Screen
                 }
             }
 
+            x1 = std::max(x0 + 1.0f, x1);  // degenerate INI sizes: never divide by zero
             const float range = c.maxGamma - c.minGamma;
             const float tDef = (c.defaultGamma - c.minGamma) / range, t = (gamma - c.minGamma) / range;
             if (std::abs(gamma - c.defaultGamma) > 0.0005f) {  // default tick, above the line, hidden under the thumb
@@ -341,6 +374,13 @@ namespace Screen
 
     bool AcceptsInput() { return active && !closing; }
 
+    void SetSoundsReady()
+    {
+        if (!soundsReady.exchange(true)) {
+            logger::info("Game loaded: UI sounds enabled");
+        }
+    }
+
     void CheckExternalClose()
     {
         if (active && window && !window->IsOpen) {  // SMF closed it (hotkey / its own menu)
@@ -406,7 +446,12 @@ namespace Screen
         IG::SetNextWindowPos(V(l.X, l.Y), IG::ImGuiCond_Always);
         IG::SetNextWindowSize(V(l.W, l.H), IG::ImGuiCond_Always);
         // content fades with `alpha`; the background is solid from frame one when instantBlack
-        const float bgAlpha = (instantBlack && !closing) ? 1.0f : alpha;
+        // instantBlack: solid from frame one, and on close it fades from solid (never snaps down to the
+        // content's partial fade-in alpha, which would flash what's underneath)
+        float bgAlpha = alpha;
+        if (instantBlack) {
+            bgAlpha = closing ? (c.fadeOut > 0.0f ? 1.0f - Smooth(fadeOut / c.fadeOut) : 0.0f) : 1.0f;
+        }
         IG::PushStyleColor(IG::ImGuiCol_WindowBg, Ui(c.background, bgAlpha));
         IG::PushStyleVar(IG::ImGuiStyleVar_WindowRounding, 0.0f);
         IG::PushStyleVar(IG::ImGuiStyleVar_WindowBorderSize, 0.0f);
@@ -417,6 +462,7 @@ namespace Screen
 
         bool        clickedConfirm = false, clickedBack = false;
         std::string hoveredId;
+        DrawDecor(dl, l, alpha);
         DrawLogo(dl, l, alpha);
         DrawSlider(dl, l, alpha);
         DrawInstruction(l, alpha);

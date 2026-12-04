@@ -15,8 +15,10 @@ namespace Gamma
         if (auto ini = RE::INIPrefSettingCollection::GetSingleton()) {
             setting = ini->GetSetting("fGamma:Display");
         }
-        if (!setting) {
-            logger::error("fGamma:Display not found");
+        static bool logged = false;  // may be polled every frame during early startup
+        if (!setting && !logged) {
+            logger::warn("fGamma:Display not available yet");
+            logged = true;
         }
         return setting != nullptr;
     }

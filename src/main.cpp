@@ -63,6 +63,9 @@ namespace
                 return RE::BSEventNotifyControl::kContinue;
             }
             Screen::CheckExternalClose();
+            if (e->opening && e->menuName == RE::MainMenu::MENU_NAME) {
+                Screen::SetSoundsReady();  // startup load is done, audio is safe from here on
+            }
             if (!e->opening || !ShouldShow()) {
                 return RE::BSEventNotifyControl::kContinue;
             }

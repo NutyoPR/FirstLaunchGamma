@@ -122,7 +122,6 @@ namespace Assets
 
             auto device = reinterpret_cast<ID3D11Device*>(RE::BSGraphics::Renderer::GetDevice());
             if (!device) {
-                logger::error("No D3D11 device yet");
                 return {};
             }
             D3D11_TEXTURE2D_DESC desc{};
@@ -176,6 +175,9 @@ namespace Assets
         if (auto it = textures.find(key); it != textures.end()) {
             return it->second;
         }
+        if (!RE::BSGraphics::Renderer::GetDevice()) {
+            return empty;  // too early: try again next frame instead of caching a failure
+        }
         auto& src = Load(path, true);
         auto  t = src.px.empty() ? Texture{} : Create(src, dw, dh);
         if (t) {
@@ -189,6 +191,7 @@ namespace Assets
     void PushFontPx(float px)
     {
         const auto& cfg = Config::Get();
+        px = std::max(1.0f, px);
         float       size = cfg.fontSizes.back();
         for (float s : cfg.fontSizes) {
             if (s >= px - 0.5f) { size = s; break; }
