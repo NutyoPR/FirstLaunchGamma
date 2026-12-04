@@ -2,6 +2,7 @@
 #include "Config.h"
 
 #include <d3d11.h>
+#include <wrl/client.h>
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -26,9 +27,16 @@ namespace Assets
         constexpr float kEps = 1.0f / 1024.0f;
 
         std::unordered_map<std::string, Source>  sources;
-        std::unordered_map<std::string, Texture> textures;  // key: path#height
-        std::unordered_map<std::string, std::vector<std::uint8_t>> ditherBase;  // key: path#height, RGBA
-        std::unordered_map<std::string, Texture> ditherTex;  // key: path#height#k
+        // A texture plus the D3D view that owns it: dropping the entry releases it, no manual Release().
+        struct Owned
+        {
+            Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+            Texture                                          tex;
+        };
+
+        std::unordered_map<std::string, Owned> textures;   // key: path#height
+        std::unordered_map<std::string, Owned> ditherTex;  // key: path#height#k{h|l}
+        std::unordered_map<std::string, std::vector<std::uint8_t>> pixels;  // key: path#height, RGBA kept for dithering
         const Texture                            empty{};
         bool                                     fontPushed = false;
 
@@ -124,10 +132,10 @@ namespace Assets
             return rgba;
         }
 
-        Texture Upload(const std::vector<std::uint8_t>& rgba, int w, int h)
+        Owned Upload(const std::vector<std::uint8_t>& rgba, int w, int h)
         {
             auto device = reinterpret_cast<ID3D11Device*>(RE::BSGraphics::Renderer::GetDevice());
-            if (!device) {
+            if (!device || rgba.empty()) {
                 return {};
             }
             D3D11_TEXTURE2D_DESC desc{};
@@ -139,23 +147,20 @@ namespace Assets
             desc.SampleDesc.Count = 1;
             desc.Usage = D3D11_USAGE_IMMUTABLE;
             desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            D3D11_SUBRESOURCE_DATA init{ rgba.data(), static_cast<UINT>(w * 4), 0 };
-            ID3D11Texture2D* tex = nullptr;
-            if (FAILED(device->CreateTexture2D(&desc, &init, &tex)) || !tex) {
+            D3D11_SUBRESOURCE_DATA                  init{ rgba.data(), static_cast<UINT>(w * 4), 0 };
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;  // the view keeps it alive
+            Owned                                   o;
+            if (FAILED(device->CreateTexture2D(&desc, &init, &tex))) {
                 logger::error("CreateTexture2D failed ({}x{})", w, h);
                 return {};
             }
-            ID3D11ShaderResourceView* srv = nullptr;
-            const HRESULT             hr = device->CreateShaderResourceView(tex, nullptr, &srv);
-            tex->Release();  // the view keeps it alive
-            if (FAILED(hr) || !srv) {
+            if (FAILED(device->CreateShaderResourceView(tex.Get(), nullptr, &o.srv))) {
                 logger::error("CreateShaderResourceView failed");
                 return {};
             }
-            return { reinterpret_cast<ImGuiMCP::ImTextureID>(srv), static_cast<float>(w), static_cast<float>(h) };
+            o.tex = { reinterpret_cast<ImGuiMCP::ImTextureID>(o.srv.Get()), static_cast<float>(w), static_cast<float>(h) };
+            return o;
         }
-
-        Texture Create(const Source& s, int dw, int dh) { return Upload(Resample(s, dw, dh), dw, dh); }
 
         // pixel size Get() draws `path` at
         std::pair<int, int> Dims(const Source& s, float drawHeight)
@@ -176,7 +181,7 @@ namespace Assets
         return { static_cast<float>(s.w), static_cast<float>(s.h) };
     }
 
-    const Texture& Get(const std::string& path, float drawHeight)
+    const Texture& Get(const std::string& path, float drawHeight, bool keepPixels)
     {
         if (path.empty()) {
             return empty;
@@ -188,22 +193,26 @@ namespace Assets
         const auto [dw, dh] = Dims(s, drawHeight);
         const auto key = std::format("{}#{}", path, dh);
         if (auto it = textures.find(key); it != textures.end()) {
-            return it->second;
+            return it->second.tex;
         }
         if (!RE::BSGraphics::Renderer::GetDevice()) {
             return empty;  // too early: try again next frame instead of caching a failure
         }
         auto& src = Load(path, true);
-        auto  t = src.px.empty() ? Texture{} : Create(src, dw, dh);
-        if (t) {
+        auto  rgba = src.px.empty() ? std::vector<std::uint8_t>{} : Resample(src, dw, dh);
+        src.px.clear();  // the decoded source isn't needed again
+        src.px.shrink_to_fit();
+        auto o = Upload(rgba, dw, dh);
+        if (o.tex) {
             logger::info("Texture {} ({}x{}) -> {}x{}", path, src.w, src.h, dw, dh);
         }
-        src.px.clear();
-        src.px.shrink_to_fit();
-        return textures.emplace(key, t).first->second;
+        if (keepPixels && !rgba.empty()) {
+            pixels[key] = std::move(rgba);  // GetDither masks these instead of decoding the file again
+        }
+        return textures.emplace(key, std::move(o)).first->second.tex;
     }
 
-    const Texture& GetDither(const std::string& path, float drawHeight, int k)
+    const Texture& GetDither(const std::string& path, float drawHeight, int k, bool high)
     {
         if (path.empty() || k <= 0 || k >= 16) {
             return empty;
@@ -214,41 +223,43 @@ namespace Assets
         }
         const auto [dw, dh] = Dims(s, drawHeight);
         const auto baseKey = std::format("{}#{}", path, dh);
-        const auto key = std::format("{}#{}", baseKey, k);
+        const auto key = std::format("{}#{}{}", baseKey, k, high ? 'h' : 'l');
         if (auto it = ditherTex.find(key); it != ditherTex.end()) {
-            return it->second;
+            return it->second.tex;
         }
-        if (!RE::BSGraphics::Renderer::GetDevice()) {
-            return empty;
-        }
-        auto bit = ditherBase.find(baseKey);
-        if (bit == ditherBase.end()) {
+        auto px = pixels.find(baseKey);
+        if (px == pixels.end()) {  // base texture was made without keepPixels (or freed): make the pixels once
+            if (!RE::BSGraphics::Renderer::GetDevice()) {
+                return empty;
+            }
             auto& src = Load(path, true);
             if (src.px.empty()) {
-                return ditherTex.emplace(key, Texture{}).first->second;
+                return ditherTex.emplace(key, Owned{}).first->second.tex;
             }
-            bit = ditherBase.emplace(baseKey, Resample(src, dw, dh)).first;
+            px = pixels.emplace(baseKey, Resample(src, dw, dh)).first;
             src.px.clear();
             src.px.shrink_to_fit();
         }
         // 4x4 Bayer matrix: each threshold 0..15 once per tile, spread as evenly as possible
         static constexpr int bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
-        auto rgba = bit->second;
+        auto rgba = px->second;
         for (int y = 0; y < dh; ++y) {
             for (int x = 0; x < dw; ++x) {
-                if (bayer[y & 3][x & 3] >= k) rgba[(static_cast<size_t>(y) * dw + x) * 4 + 3] = 0;
+                if ((bayer[y & 3][x & 3] < k) != high) rgba[(static_cast<size_t>(y) * dw + x) * 4 + 3] = 0;
             }
         }
-        return ditherTex.emplace(key, Upload(rgba, dw, dh)).first->second;
+        return ditherTex.emplace(key, Upload(rgba, dw, dh)).first->second.tex;
+    }
+
+    void TrimDither(size_t maxTextures)
+    {
+        if (ditherTex.size() > maxTextures) ditherTex.clear();
     }
 
     void ReleaseDither()
     {
-        for (auto& [key, t] : ditherTex) {
-            if (t.id) reinterpret_cast<ID3D11ShaderResourceView*>(t.id)->Release();
-        }
         ditherTex.clear();
-        ditherBase.clear();
+        pixels.clear();
     }
 
     void PushFontPx(float px)

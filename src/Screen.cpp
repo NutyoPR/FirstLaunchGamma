@@ -146,13 +146,14 @@ namespace Screen
             const auto [nw, nh] = Assets::Size(c.logoTexture);
             if (nw <= 0.0f) return;
             const float drawH = c.logoWidth * l.u * nh / nw;
-            const auto& tex = Assets::Get(c.logoTexture, drawH);
+            const auto& tex = Assets::Get(c.logoTexture, drawH, c.dither);
             if (!tex) return;
             float w = c.logoWidth * l.u, h = w * tex.h / tex.w;
             if (std::abs(tex.h - h) < 1.5f) {  // resampled to this size: draw texel-for-pixel (sharp, exact dither)
                 w = tex.w;
                 h = tex.h;
             }
+            if (c.dither) Assets::TrimDither(16);  // a few sections x their current k; rebuilt as needed
             const auto  p = l.P(0, c.logoCenterY);
             const float x0 = std::round(p.x - w * 0.5f), y0 = std::round(p.y - h * 0.5f);  // pixel-aligned = sharp
             float       prev = 0.0f;
@@ -167,22 +168,26 @@ namespace Screen
                     continue;
                 }
                 // The screen only has whole 8-bit steps, so near black a level jumps 0 -> 1 -> 2 as you
-                // move the slider (e.g. YR vanishing at 0.77 all at once). Instead: the base at the step
-                // below, plus k/16 of the pixels one step above (4x4 ordered dither) = the exact level.
+                // move the slider (e.g. YR vanishing at 0.77 all at once). Instead: (16-k)/16 of the pixels
+                // at the step below and the other k/16 one step above (4x4 ordered dither) = the exact level.
+                // The two masks don't overlap, so anti-aliased edges and fades blend like a single draw.
+                // Above ~32/255 a single step is invisible, so bright sections are drawn plainly.
                 const float v = std::clamp(Gamma::Apply(s.level / 255.0f, gamma), 0.0f, 1.0f) * 255.0f;
                 float       lo = std::floor(v);
                 int         k = static_cast<int>(std::lround((v - lo) * 16.0f));
-                if (k >= 16 || lo >= 255.0f) {
-                    lo = std::min(255.0f, lo + (k >= 16 ? 1.0f : 0.0f));
+                if (k >= 16) {
+                    lo += 1.0f;
                     k = 0;
                 }
-                DL::AddImage(dl, tex.id, pa, pb, ua, ub, Rgba(lo / 255.0f, lo / 255.0f, lo / 255.0f, alpha));
-                if (k > 0) {
-                    if (const auto& d = Assets::GetDither(c.logoTexture, drawH, k)) {
-                        const float hi = (lo + 1.0f) / 255.0f;
-                        DL::AddImage(dl, d.id, pa, pb, ua, ub, Rgba(hi, hi, hi, alpha));
-                    }
+                const Assets::Texture dLo = k > 0 && lo < 32.0f ? Assets::GetDither(c.logoTexture, drawH, k, false) : Assets::Texture{};
+                const Assets::Texture dHi = k > 0 && lo < 32.0f ? Assets::GetDither(c.logoTexture, drawH, k, true) : Assets::Texture{};
+                if (!dLo || !dHi) {  // no dither needed (or textures not ready yet): plain rounded level
+                    DL::AddImage(dl, tex.id, pa, pb, ua, ub, Level(s.level, alpha));
+                    continue;
                 }
+                const float l0 = lo / 255.0f, l1 = (lo + 1.0f) / 255.0f;
+                DL::AddImage(dl, dLo.id, pa, pb, ua, ub, Rgba(l0, l0, l0, alpha));
+                DL::AddImage(dl, dHi.id, pa, pb, ua, ub, Rgba(l1, l1, l1, alpha));
             }
         }
 

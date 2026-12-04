@@ -21,14 +21,19 @@ namespace Assets
 
     // Texture resampled to `drawHeight` px tall (width keeps the aspect). Never upscaled: if drawHeight
     // is larger than the image (or 0), the native image is returned and the GPU stretches it.
-    const Texture& Get(const std::string& path, float drawHeight = 0.0f);
+    // keepPixels: also keep the resampled pixels in RAM so GetDither can mask them without
+    // decoding the file again (freed by ReleaseDither).
+    const Texture& Get(const std::string& path, float drawHeight = 0.0f, bool keepPixels = false);
 
-    // Dither layer for Get(path, drawHeight): the same image, but only the pixels whose 4x4 Bayer
-    // threshold is below k (1..15) keep their alpha, i.e. k/16 of the shape. Drawn 1:1 over the
-    // base image one 8-bit step brighter, it shows the in-between level the 8-bit screen can't.
+    // Dither layers for Get(path, drawHeight), split by a 4x4 Bayer pattern into two DISJOINT masks:
+    // high=true keeps the k/16 of pixels (k 1..15) that are drawn one 8-bit step brighter, high=false
+    // keeps the other (16-k)/16. Every pixel is drawn exactly once, so edges and fades blend correctly.
     // Made on demand, freed by ReleaseDither() when the screen closes.
-    const Texture& GetDither(const std::string& path, float drawHeight, int k);
+    const Texture& GetDither(const std::string& path, float drawHeight, int k, bool high);
     void           ReleaseDither();
+    // Call before any GetDither in a frame: frees the dither textures (the pixels stay) once more
+    // than maxTextures exist, so sweeping the slider doesn't pile up VRAM. Safe: nothing drawn yet this frame.
+    void           TrimDither(size_t maxTextures);
 
     // Fonts ship at fixed pixel sizes and are only ever scaled DOWN, so text stays sharp.
     void PushFontPx(float px);

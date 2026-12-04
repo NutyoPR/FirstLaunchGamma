@@ -2,7 +2,6 @@ name: Build FirstLaunchGamma
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -20,9 +19,18 @@ jobs:
       - uses: lukka/run-vcpkg@v11
         with:
           vcpkgGitCommitId: 6fdd23fa0a9479a9f9a1c48178696f60cf39255d
+      # vcpkg binary cache: dependencies are compiled once, then restored (key changes with vcpkg.json deps)
+      - uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/vcpkg-bincache
+          key: vcpkg-${{ runner.os }}-6fdd23fa-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ runner.os }}-6fdd23fa-
+      - name: Prepare vcpkg cache folder
+        run: New-Item -ItemType Directory -Force vcpkg-bincache | Out-Null
       - name: Configure
+        shell: pwsh
         env:
-          VCPKG_BINARY_SOURCES: clear
+          VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-bincache,readwrite"
         run: >
           cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
@@ -43,11 +51,3 @@ jobs:
           Copy-Item build/FirstLaunchGamma.dll out/SKSE/Plugins/
       - uses: actions/upload-artifact@v4
         with: { name: FirstLaunchGamma, path: out }
-      - name: Package release zip
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: Compress-Archive -Path out/* -DestinationPath FirstLaunchGamma-${{ github.ref_name }}.zip
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v')
-        with:
-          files: FirstLaunchGamma-${{ github.ref_name }}.zip

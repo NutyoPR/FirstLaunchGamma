@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
-project(FirstLaunchGamma VERSION 1.2.0 LANGUAGES CXX)
+# the version lives in ONE place: vcpkg.json "version-string"
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg.json" VCPKG_MANIFEST)
+string(JSON MOD_VERSION GET "${VCPKG_MANIFEST}" "version-string")
+project(FirstLaunchGamma VERSION ${MOD_VERSION} LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")

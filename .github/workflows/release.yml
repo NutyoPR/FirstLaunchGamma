@@ -1,0 +1,29 @@
+name: Release FirstLaunchGamma
+# A v* tag doesn't rebuild: it takes the DLL the main build already made for that exact commit,
+# zips it and publishes the GitHub release (about 30 seconds instead of a second full build).
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download the build of this commit
+        run: |
+          id=$(gh run list --workflow "Build FirstLaunchGamma" --commit "$GITHUB_SHA" --status success -L 1 --json databaseId -q '.[0].databaseId')
+          if [ -z "$id" ]; then
+            echo "::error::No successful build for $GITHUB_SHA. Push the commit to main, wait for the build, then tag."
+            exit 1
+          fi
+          gh run download "$id" -n FirstLaunchGamma -D out
+      - name: Package
+        run: cd out && zip -r "../FirstLaunchGamma-$GITHUB_REF_NAME.zip" .
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: FirstLaunchGamma-${{ github.ref_name }}.zip

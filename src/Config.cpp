@@ -292,6 +292,10 @@ namespace Config
         r.Str("Hints", "sPlayStationConfirm", s.psConfirm);
         r.Str("Hints", "sPlayStationBack", s.psBack);
 
+        if (s.sections.empty()) {
+            s.sections = { { -1.0f, 0.337f, 0.0f, 1.0f, 2.0f }, { -1.0f, 0.7045f, 0.0f, 1.0f, 5.0f }, { -1.0f, 1.0f, 0.0f, 1.0f, 63.0f } };
+        }
+
         // fMinGamma=Auto: the lowest useful value is where the math gives out, i.e. where the brightest
         // section that is meant to vanish (every level below the reference) rounds to black on an 8-bit
         // screen. Below that the whole test pattern is black, so the slider would do nothing.
@@ -327,9 +331,6 @@ namespace Config
         s.designH = std::max(1.0f, s.designH);
         if (s.fontSizes.empty()) s.fontSizes = { 30, 40, 60, 80 };
         s.trackCap = std::clamp(s.trackCap, 0.0f, 0.49f);
-        if (s.sections.empty()) {
-            s.sections = { { -1.0f, 0.337f, 0.0f, 1.0f, 2.0f }, { -1.0f, 0.7045f, 0.0f, 1.0f, 5.0f }, { -1.0f, 1.0f, 0.0f, 1.0f, 63.0f } };
-        }
 
         // completion state (outside Data)
         Ini state;
