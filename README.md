@@ -16,6 +16,12 @@ Uses Skyrim's own UI sounds (UIMenuFocus, UIMenuPrevNext, UIMenuOK, UIMenuCancel
 - Skyrim applies brightness as `pow(x, 1/fGamma)` on its final 8-bit output: higher is brighter
   (0.6 darkest, 1.0 default, 1.4 brightest). The logo sections run through the exact same math, so the
   screen shows what the game itself would output at each slider position.
+- The slider goes down to where the math gives out (`fMinGamma=Auto`): the point where YR, the brightest
+  section meant to vanish, has gone black. Below that the test pattern is all black and the slider would
+  do nothing. Default: 0.43, up to 1.4.
+- Near black the screen only has whole 8-bit steps, so without help a section jumps 0 → 1 → 2 as you
+  move the slider. The logo is ordered-dithered (4×4 pattern, `bDither=1`) so every position shows its
+  exact in-between level and the fade is smooth instead of stepping.
 - Logo levels at fGamma 1.0: **SK 2/255** (must disappear), **YR 5/255** (barely visible, the ~2% PLUGE
   near-black step), **IM 63/255** (always visible, shows what to look for). Two conditions instead of one
   means the slider can't be overshot in either direction without one of them breaking.

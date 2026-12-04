@@ -27,6 +27,8 @@ namespace Assets
 
         std::unordered_map<std::string, Source>  sources;
         std::unordered_map<std::string, Texture> textures;  // key: path#height
+        std::unordered_map<std::string, std::vector<std::uint8_t>> ditherBase;  // key: path#height, RGBA
+        std::unordered_map<std::string, Texture> ditherTex;  // key: path#height#k
         const Texture                            empty{};
         bool                                     fontPushed = false;
 
@@ -103,7 +105,7 @@ namespace Assets
             return out;
         }
 
-        Texture Create(const Source& s, int dw, int dh)
+        std::vector<std::uint8_t> Resample(const Source& s, int dw, int dh)
         {
             std::vector<float> px = s.px;
             int                w = s.w, h = s.h;
@@ -119,7 +121,11 @@ namespace Assets
                 rgba[i * 4 + 2] = q(px[i * 5 + 2] / wt);
                 rgba[i * 4 + 3] = q(px[i * 5 + 3]);
             }
+            return rgba;
+        }
 
+        Texture Upload(const std::vector<std::uint8_t>& rgba, int w, int h)
+        {
             auto device = reinterpret_cast<ID3D11Device*>(RE::BSGraphics::Renderer::GetDevice());
             if (!device) {
                 return {};
@@ -148,6 +154,19 @@ namespace Assets
             }
             return { reinterpret_cast<ImGuiMCP::ImTextureID>(srv), static_cast<float>(w), static_cast<float>(h) };
         }
+
+        Texture Create(const Source& s, int dw, int dh) { return Upload(Resample(s, dw, dh), dw, dh); }
+
+        // pixel size Get() draws `path` at
+        std::pair<int, int> Dims(const Source& s, float drawHeight)
+        {
+            int dh = s.h, dw = s.w;
+            if (drawHeight > 0.5f && drawHeight < s.h) {
+                dh = std::max(1, static_cast<int>(std::lround(drawHeight)));
+                dw = std::max(1, static_cast<int>(std::lround(static_cast<double>(s.w) * dh / s.h)));
+            }
+            return { dw, dh };
+        }
     }
 
     std::pair<float, float> Size(const std::string& path)
@@ -166,11 +185,7 @@ namespace Assets
         if (s.w <= 0 || s.h <= 0) {
             return empty;
         }
-        int dh = s.h, dw = s.w;
-        if (drawHeight > 0.5f && drawHeight < s.h) {
-            dh = std::max(1, static_cast<int>(std::lround(drawHeight)));
-            dw = std::max(1, static_cast<int>(std::lround(static_cast<double>(s.w) * dh / s.h)));
-        }
+        const auto [dw, dh] = Dims(s, drawHeight);
         const auto key = std::format("{}#{}", path, dh);
         if (auto it = textures.find(key); it != textures.end()) {
             return it->second;
@@ -186,6 +201,54 @@ namespace Assets
         src.px.clear();
         src.px.shrink_to_fit();
         return textures.emplace(key, t).first->second;
+    }
+
+    const Texture& GetDither(const std::string& path, float drawHeight, int k)
+    {
+        if (path.empty() || k <= 0 || k >= 16) {
+            return empty;
+        }
+        auto& s = Load(path, false);
+        if (s.w <= 0 || s.h <= 0) {
+            return empty;
+        }
+        const auto [dw, dh] = Dims(s, drawHeight);
+        const auto baseKey = std::format("{}#{}", path, dh);
+        const auto key = std::format("{}#{}", baseKey, k);
+        if (auto it = ditherTex.find(key); it != ditherTex.end()) {
+            return it->second;
+        }
+        if (!RE::BSGraphics::Renderer::GetDevice()) {
+            return empty;
+        }
+        auto bit = ditherBase.find(baseKey);
+        if (bit == ditherBase.end()) {
+            auto& src = Load(path, true);
+            if (src.px.empty()) {
+                return ditherTex.emplace(key, Texture{}).first->second;
+            }
+            bit = ditherBase.emplace(baseKey, Resample(src, dw, dh)).first;
+            src.px.clear();
+            src.px.shrink_to_fit();
+        }
+        // 4x4 Bayer matrix: each threshold 0..15 once per tile, spread as evenly as possible
+        static constexpr int bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+        auto rgba = bit->second;
+        for (int y = 0; y < dh; ++y) {
+            for (int x = 0; x < dw; ++x) {
+                if (bayer[y & 3][x & 3] >= k) rgba[(static_cast<size_t>(y) * dw + x) * 4 + 3] = 0;
+            }
+        }
+        return ditherTex.emplace(key, Upload(rgba, dw, dh)).first->second;
+    }
+
+    void ReleaseDither()
+    {
+        for (auto& [key, t] : ditherTex) {
+            if (t.id) reinterpret_cast<ID3D11ShaderResourceView*>(t.id)->Release();
+        }
+        ditherTex.clear();
+        ditherBase.clear();
     }
 
     void PushFontPx(float px)

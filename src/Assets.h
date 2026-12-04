@@ -23,6 +23,13 @@ namespace Assets
     // is larger than the image (or 0), the native image is returned and the GPU stretches it.
     const Texture& Get(const std::string& path, float drawHeight = 0.0f);
 
+    // Dither layer for Get(path, drawHeight): the same image, but only the pixels whose 4x4 Bayer
+    // threshold is below k (1..15) keep their alpha, i.e. k/16 of the shape. Drawn 1:1 over the
+    // base image one 8-bit step brighter, it shows the in-between level the 8-bit screen can't.
+    // Made on demand, freed by ReleaseDither() when the screen closes.
+    const Texture& GetDither(const std::string& path, float drawHeight, int k);
+    void           ReleaseDither();
+
     // Fonts ship at fixed pixel sizes and are only ever scaled DOWN, so text stays sharp.
     void PushFontPx(float px);
     void PopFontPx();

@@ -38,6 +38,7 @@ namespace Config
         std::string openAt = "Startup";    // Startup | MainMenu
         bool  alwaysShow = false;          // debug: show every launch
         float minGamma = 0.6f, maxGamma = 1.4f, defaultGamma = 1.0f;
+        bool  autoMinGamma = true;         // fMinGamma=Auto: where the logo's dark sections have all gone black
         float snap = 0.015f;               // slider snaps to default when this close
         float step = 0.01f;                // one key / d-pad press
         float holdDelay = 0.35f, holdSpeed = 0.5f, stickSpeed = 0.6f;  // speeds in "slider ranges per second"
@@ -62,6 +63,7 @@ namespace Config
         std::string              logoTexture = "Data\\Interface\\FirstLaunchGamma\\Skyrim.png";  // one image, resampled to fit
         float                    logoWidth = 1600.0f, logoCenterY = 505.0f;
         std::vector<LogoSection> sections;
+        bool                     dither = true;  // ordered dither between 8-bit steps: no jumps at near-black
 
         std::vector<Decor> decor;
 

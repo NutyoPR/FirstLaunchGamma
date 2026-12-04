@@ -145,19 +145,44 @@ namespace Screen
             if (!c.logoEnabled) return;
             const auto [nw, nh] = Assets::Size(c.logoTexture);
             if (nw <= 0.0f) return;
-            const auto& tex = Assets::Get(c.logoTexture, c.logoWidth * l.u * nh / nw);
+            const float drawH = c.logoWidth * l.u * nh / nw;
+            const auto& tex = Assets::Get(c.logoTexture, drawH);
             if (!tex) return;
-            const float w = c.logoWidth * l.u, h = w * tex.h / tex.w;
+            float w = c.logoWidth * l.u, h = w * tex.h / tex.w;
+            if (std::abs(tex.h - h) < 1.5f) {  // resampled to this size: draw texel-for-pixel (sharp, exact dither)
+                w = tex.w;
+                h = tex.h;
+            }
             const auto  p = l.P(0, c.logoCenterY);
             const float x0 = std::round(p.x - w * 0.5f), y0 = std::round(p.y - h * 0.5f);  // pixel-aligned = sharp
             float       prev = 0.0f;
             for (auto& s : c.sections) {  // each section is a rectangle of the image at its own level
                 const float a = s.start >= 0.0f ? s.start : prev;
-                if (s.end > a && s.bottom > s.top) {
-                    DL::AddImage(dl, tex.id, V(x0 + w * a, y0 + h * s.top), V(x0 + w * s.end, y0 + h * s.bottom),
-                        V(a, s.top), V(s.end, s.bottom), Level(s.level, alpha));
-                }
                 prev = s.end;
+                if (s.end <= a || s.bottom <= s.top) continue;
+                const auto pa = V(x0 + w * a, y0 + h * s.top), pb = V(x0 + w * s.end, y0 + h * s.bottom);
+                const auto ua = V(a, s.top), ub = V(s.end, s.bottom);
+                if (!c.dither) {
+                    DL::AddImage(dl, tex.id, pa, pb, ua, ub, Level(s.level, alpha));
+                    continue;
+                }
+                // The screen only has whole 8-bit steps, so near black a level jumps 0 -> 1 -> 2 as you
+                // move the slider (e.g. YR vanishing at 0.77 all at once). Instead: the base at the step
+                // below, plus k/16 of the pixels one step above (4x4 ordered dither) = the exact level.
+                const float v = std::clamp(Gamma::Apply(s.level / 255.0f, gamma), 0.0f, 1.0f) * 255.0f;
+                float       lo = std::floor(v);
+                int         k = static_cast<int>(std::lround((v - lo) * 16.0f));
+                if (k >= 16 || lo >= 255.0f) {
+                    lo = std::min(255.0f, lo + (k >= 16 ? 1.0f : 0.0f));
+                    k = 0;
+                }
+                DL::AddImage(dl, tex.id, pa, pb, ua, ub, Rgba(lo / 255.0f, lo / 255.0f, lo / 255.0f, alpha));
+                if (k > 0) {
+                    if (const auto& d = Assets::GetDither(c.logoTexture, drawH, k)) {
+                        const float hi = (lo + 1.0f) / 255.0f;
+                        DL::AddImage(dl, d.id, pa, pb, ua, ub, Rgba(hi, hi, hi, alpha));
+                    }
+                }
             }
         }
 
@@ -433,6 +458,7 @@ namespace Screen
             if (fadeOut >= c.fadeOut) {
                 active = false;
                 window->IsOpen = false;
+                Assets::ReleaseDither();
                 return;
             }
         }
@@ -509,6 +535,9 @@ namespace Screen
         }
         if (type == ET::kBeforeRender || type == ET::kCloseMenu || type == ET::kOpenMenu) {
             CheckExternalClose();
+        }
+        if (type == ET::kBeforeRender && !active) {
+            Assets::ReleaseDither();  // render thread; no-op once freed
         }
     }
 }

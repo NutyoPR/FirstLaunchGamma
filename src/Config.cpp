@@ -161,7 +161,12 @@ namespace Config
         r.Bool("General", "bShowOnFirstLaunch", s.showOnFirstLaunch);
         r.Str("General", "sOpenAt", s.openAt);
         r.Bool("General", "bAlwaysShow", s.alwaysShow);
-        r.Float("General", "fMinGamma", s.minGamma);
+        {
+            std::string v;
+            r.Str("General", "fMinGamma", v);
+            s.autoMinGamma = v.empty() || Lower(v) == "auto";
+            if (!s.autoMinGamma) r.Float("General", "fMinGamma", s.minGamma);
+        }
         r.Float("General", "fMaxGamma", s.maxGamma);
         r.Float("General", "fDefaultGamma", s.defaultGamma);
         r.Float("General", "fSnapToDefault", s.snap);
@@ -200,6 +205,7 @@ namespace Config
         r.Str("Logo", "sTexture", s.logoTexture);
         r.Float("Logo", "fWidth", s.logoWidth);
         r.Float("Logo", "fCenterY", s.logoCenterY);
+        r.Bool("Logo", "bDither", s.dither);
         s.sections.clear();
         for (int i = 1; i <= 16; ++i) {
             LogoSection sec;
@@ -286,11 +292,33 @@ namespace Config
         r.Str("Hints", "sPlayStationConfirm", s.psConfirm);
         r.Str("Hints", "sPlayStationBack", s.psBack);
 
+        // fMinGamma=Auto: the lowest useful value is where the math gives out, i.e. where the brightest
+        // section that is meant to vanish (every level below the reference) rounds to black on an 8-bit
+        // screen. Below that the whole test pattern is black, so the slider would do nothing.
+        //   visible while 255 * (L/255)^(1/g) >= t   ->   g >= ln(L/255) / ln(t/255)
+        //   t = 0.5 (round to nearest) or 1/32 with dithering (the first of 16 dither steps)
+        if (s.autoMinGamma) {
+            float ref = 0.0f, dark = 0.0f;
+            for (auto& sec : s.sections) ref = std::max(ref, sec.level);
+            for (auto& sec : s.sections) {
+                if (sec.level > 0.0f && sec.level < ref) dark = std::max(dark, sec.level);
+            }
+            if (dark > 0.0f && dark < 255.0f) {
+                const double t = s.dither ? 1.0 / 32.0 : 0.5;
+                const double g = std::log(dark / 255.0) / std::log(t / 255.0);
+                s.minGamma = static_cast<float>(std::floor(g * 100.0 + 1e-6) / 100.0);  // at the cap: just gone
+                logger::info("fMinGamma=Auto -> {:.2f} (level {} disappears, dither {})", s.minGamma, dark, s.dither ? "on" : "off");
+            } else {
+                s.minGamma = 0.6f;
+                logger::info("fMinGamma=Auto: no dark logo section, using 0.60");
+            }
+        }
+
         // sanity
         s.minGamma = std::max(0.05f, s.minGamma);
         s.maxGamma = std::max(0.05f, s.maxGamma);
         if (s.minGamma >= s.maxGamma) {
-            logger::warn("fMinGamma >= fMaxGamma, using 0.6..1.4");
+            logger::warn("fMinGamma ({:.2f}) >= fMaxGamma ({:.2f}), using 0.6..1.4", s.minGamma, s.maxGamma);
             s.minGamma = 0.6f;
             s.maxGamma = 1.4f;
         }
